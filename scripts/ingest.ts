@@ -20,7 +20,7 @@ const report = (r: IngestResult) =>
 
 for (const dir of dirs.filter(existsSync)) {
   const metaPath = join(dir, "_meta.json");
-  const meta: Record<string, { title?: string; acl?: string[]; source?: string }> = existsSync(metaPath) ? JSON.parse(readFileSync(metaPath, "utf8")) : {};
+  const meta: Record<string, { title?: string; acl?: string[]; source?: string; piiAllow?: string[] }> = existsSync(metaPath) ? JSON.parse(readFileSync(metaPath, "utf8")) : {};
   for (const f of readdirSync(dir).sort()) {
     const path = join(dir, f);
     if (!statSync(path).isFile()) continue;
@@ -30,7 +30,7 @@ for (const dir of dirs.filter(existsSync)) {
       if (ext === "md" || ext === "txt") r = await ingestDocument(readFileSync(path, "utf8"), f);
       else if (ext === "pdf" || ext === "pptx" || ext === "docx") {
         const m = meta[f] ?? {};
-        r = await ingestFile(readFileSync(path), f, { title: m.title, acl: m.acl ?? ["admin"], source: m.source });
+        r = await ingestFile(readFileSync(path), f, { title: m.title, acl: m.acl ?? ["admin"], source: m.source, piiAllow: m.piiAllow });
       } else continue;
       total += r.chunks;
       files++;

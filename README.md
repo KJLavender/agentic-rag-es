@@ -4,7 +4,7 @@
 
 You ask a question in a chat box. The system finds the matching passages in your documents, has a language model write an answer from them, and shows which passages it used. If the documents don't contain the answer, it says so ("沒有相關資料", "no relevant data") instead of guessing.
 
-This pattern is called RAG (retrieval-augmented generation): search first, then let the model answer only from what the search found. Everything here runs on one machine: Elasticsearch (a search engine) in Docker, and two models served by Ollama on an 8 GB GPU, `qwen3.5:4b` for answers and `bge-m3` for embeddings (numbers that represent the meaning of a text, used to find similar passages).
+This pattern is called RAG (retrieval-augmented generation): search first, then let the model answer only from what the search found. Everything here runs on one machine: Elasticsearch (a search engine) in Docker, and two models served by Ollama on an 8 GB GPU, `qwen3.5:9b` for answers and `bge-m3` for embeddings (numbers that represent the meaning of a text, used to find similar passages).
 
 ![Chat](docs/images/chat.png)
 
@@ -20,7 +20,8 @@ You can ask about Markdown, PDF, PowerPoint and Word files. The bundled corpus i
 - For every cited PDF or PowerPoint passage, the UI shows the page screenshot with the used lines boxed, the quoted text, and a link to the original at that page.
 - "How do I..." questions get a fixed shape: summary, prerequisites, every step in the original order (each cited), warnings. Neighbouring chunks are pulled in so steps that continue on the next page are not lost.
 - Access control is per document. The MCP server adds the filter to every Elasticsearch query, so the model cannot change it.
-- The chat UI streams answers, numbers the citations, and has a trace panel (decision, each retrieval round, grader verdicts, tool calls), history, settings, thumbs up/down and document upload. SQLite stores users, settings, conversations, each message's full trace, feedback and an MCP audit log.
+- The chat UI streams answers, numbers the citations, and has a trace panel (decision, each retrieval round, grader verdicts, tool calls), history, settings, thumbs up/down and document upload. SQLite stores users, settings, conversations, each message's full trace, feedback and an audit log.
+- For running it with a team (see [Running it for a team](#running-it-for-a-team)): a folder connector keeps documents in sync and inherits their permissions, an admin page shows usage, unanswered questions, stale documents and the audit log, personal data is masked at ingest and in answers, and logs have retention periods.
 
 ## How it works
 
@@ -38,7 +39,7 @@ Backend (Fastify)                                     SQLite
    v
 MCP retrieval server (read-only)                      Ollama (host GPU)
  search(mode, query, k, rerank) / get_document  --->  bge-m3 embeddings
- ACL filter in every ES query, audit log,             qwen3.5:4b (16k context variant)
+ ACL filter in every ES query, audit log,             qwen3.5:9b (16k context variant)
  optional cross-encoder rerank (CPU)
    |  read-only API key for one index
    v
@@ -229,6 +230,51 @@ What this shows:
 
 How these numbers were graded: the judge (`qwen3.5:9b`) used to see only the first 6,000 characters of the cited passages. The overview page alone is longer than that, so correct facts taken from it were marked "unsupported". The limit is now 16,000 characters. Every run above was re-graded with the new limit by `scripts/rejudge.ts`, without re-running the questions. The judge is still noisy. It marked g06 wrong in three runs even though all six answers are correct, and it treats correct facts cited to the wrong chunk as unsupported. One question is about 8 points on the new set and 4 points on the normal set.
 
+### Answer model: 4B or 9B
+
+The wiki got the evidence into the context, but the 4B model often could not combine it. So I compared `qwen3.5:4b` with `qwen3.5:9b` as the model for every step: decision, grading and answering. At the same time I added three rules to the answer prompt:
+
+- chain two facts when a question needs it ("first find which model A uses, then find that model's score in B");
+- prefer the newer document when two documents disagree;
+- when quoting a wiki page, cite the original chunk ids it lists.
+
+Grading also changed. A 9B model should not grade its own answers, so the judge is now the local Claude Code CLI (Sonnet). Questions whose evidence is in `corpus-local/` stay on a local judge. Claude is much stricter about "unsupported" than `qwen3.5:9b` was, so these numbers cannot be compared with the older tables. Every configuration below ran once, with the same prompt and the same judge.
+
+| Normal test set (24 questions + 7 traps) | 4B | 4B + wiki | 9B | 9B + wiki |
+|---|---|---|---|---|
+| Answers correct | 79% | 92% | 96% | 96% |
+| Evidence sentences in the context | 83% | 96% | 92% | 96% |
+| Contains unsupported claims (lower is better) | 42% | 58% | 29% | 46% |
+| Citation check passed | 96% | 83% | 96% | 92% |
+| Traps passed, after manual review | 6/7 | 7/7 | 7/7 | 7/7 |
+| Average time | 7.4 s | 8.2 s | 13.7 s | 14.8 s |
+
+| 12 global / multi-hop questions | 4B | 4B + wiki | 9B | 9B + wiki |
+|---|---|---|---|---|
+| Answers correct | 58% | 67% | 58% | 75% |
+| Evidence sentences in the context | 56% | 79% | 60% | 88% |
+| Questions with all evidence in the context | 17% | 58% | 25% | 75% |
+| Average time | 8.5 s | 11.7 s | 19.5 s | 19.6 s |
+
+- 9B answers more questions correctly on the normal set (96% against 79%), adds fewer unsupported claims (29% against 42%), and does not repeat the 4B trap failure, where the model said "it does not support WhatsApp" when the documents never say that. The cost is about twice the time. 9B does not fit fully in 8 GB of VRAM, so part of it runs on the CPU.
+- The wiki helps both models with global and multi-hop questions. With 9B, the share of questions with all evidence present went from 25% to 75%, and correct answers from 58% to 75%. The 4B model gains less, because it often fails to combine evidence even when all of it is there.
+- With the wiki, "unsupported" rises for both models. Reading the judge's notes, part of this is real: 9B sometimes adds its own explanation, such as a design reason the document does not give. Part of it is how the answer cites. It takes a name such as "AIOps HomeLab" or a table name from a wiki page but cites the original chunk, which does not contain that word, so the judge only sees the original and marks it unsupported.
+- 9B is now the default (`LLM_MODEL=rag-qwen3.5-9b`). The wiki is a checkbox in the chat settings, off by default. Switch back to 4B if speed matters more.
+
+### Tables: pdf.js or Docling
+
+pdf.js reads a page line by line, so a table cell that wraps onto two lines gets mixed with its neighbours ("不可刪除 7 天內的快**磁碟空間不足**照"). [Docling](https://github.com/docling-project/docling), IBM's open-source layout analyser, finds tables and returns them as rows and columns. When it is installed locally (`.cache/docling-venv`), the lines inside each table are replaced by a single Markdown table placed where the table was. Section headings, reading order and the screenshot box (the whole table) are kept. Long tables are split by rows, with the header row repeated in every part. Docling runs only on this machine, so the real PDFs in `corpus-local/` still never leave it. It takes about 10 seconds for a two-page PDF once its models are loaded.
+
+| 17 file questions + 4 traps (9B) | pdf.js | Docling |
+|---|---|---|
+| Hybrid + rerank, MRR@10 | 0.941 | 0.971 |
+| Answers correct | 94% | 100% |
+| Contains unsupported claims | 29% | 12% |
+| Citation check passed | 94% | 88% |
+| Traps passed | 4/4 | 4/4 |
+
+The clearest case is "how many incidents in September needed manual handling?". The number is in a table. With pdf.js the model took the total (39) for the manual count; with Docling it answered 10. One run with 17 questions is direction, not proof. Docling is used automatically when it is installed (`DOCUMENT_PARSER=auto`). The Docker image does not include it, so containers fall back to pdf.js.
+
 ### End to end (test set)
 
 Answers come from `rag-qwen3.5-4b`. They are graded by `qwen3.5:9b` (larger than the generator) and spot-checked by hand. Traps are scored by rules (forbidden strings, refusal), not by an LLM.
@@ -273,6 +319,54 @@ With 24 test questions, one question is about 4 points. Read the differences as 
 | SQLite, not Redis | One app on one machine. Redis only pays off when several app instances share sessions. |
 | Rerank inside the MCP server, smaller model | Any MCP client gets it as `rerank=true` on any mode. `bge-reranker-base` beat `bge-reranker-v2-m3` (int8) on both splits at a third of the time. With rerank on, only the rewritten question is searched: 20 candidates already reach 100% Hit@5, and reranking every query variant would multiply CPU time. |
 
+## Running it for a team
+
+The parts above answer questions. This section covers what a team needs around them: documents that stay up to date, a way to see what is going wrong, and rules for personal data and logs.
+
+### Connectors: keeping documents in sync
+
+A connector copies documents from another system into the index and keeps them in sync. The only connector so far reads a folder, either local or a mounted network share. The sync engine (`src/connectors/sync.ts`) is shared, so Google Drive or Confluence would only need code that lists files, their versions and their permissions.
+
+On every sync (every 30 minutes by default, or with "立即同步" on the admin page), each file is compared with what was stored last time:
+
+| What changed in the source | What happens |
+|---|---|
+| New file | chunked, embedded and indexed |
+| Content changed (modified time or size) | re-indexed; unchanged chunks keep their old vectors |
+| Only the permissions changed | `acl` and `owner` are updated in place, nothing is re-embedded |
+| File deleted | removed from the index, with its screenshots and original |
+
+Permissions come from the source, the way a file server works. Any folder can hold an `_access.json` file such as `{ "groups": ["team"], "owner": "平台維運部" }`, and every file below it inherits that. Single files can be overridden with a `files` entry. A file with no `_access.json` anywhere above it is visible to `admin` only. An `acl` written inside the file itself is ignored. One broken file does not stop the sync; it is retried next time. `sources/demo-share/` is a small example with a public folder and a team folder.
+
+```bash
+npm run sync -- --add demo sources/demo-share "示範共用資料夾"
+npm run sync
+```
+
+The folder path must be under `CONNECTOR_ROOTS` (default `sources/`), so the admin page cannot be used to read arbitrary folders on the server.
+
+### Newer documents win
+
+Chunks now carry `updated_at` and `owner`, taken from frontmatter (`updated:`, `owner:`) or, for connectors, from the source. The answering model sees the date of every passage, and the prompt tells it to prefer the newer one when two documents disagree and to mention the older version. In the demo folder, the 2024 and 2026 VPN policies give different idle timeouts (30 and 15 minutes).
+
+### Admin page
+
+The 管理 button (admin only) has four tabs:
+
+- 使用狀況 (usage): questions per day, the no-answer rate, how many questions the decision step blocked, 👍/👎, and average and P95 latency. It also lists the gaps: questions that got "no data", were blocked as out of scope, or got 👎, with repeated questions counted together. Gaps usually mean a missing document, or a document worded differently from how people ask. The tab also shows how often each document was cited (and cited in a 👎 answer), and which documents have not been updated for `STALE_DAYS` (180), with their owners. "下載 👎 評測候選題" exports thumbs-down questions in the `golden.json` format. The key points and evidence are left empty on purpose: the model's answer was wrong, so it cannot serve as the reference.
+- 文件 (documents): owner, last update (flagged when stale), where each document came from (upload, connector or wiki) and which kinds of personal data were masked.
+- 資料來源 (data sources): add a folder, sync now, enable or disable, remove (with its documents), and the result of the last sync.
+- 稽核 (audit): filter by date, user and action, preview, and export to CSV or JSON.
+
+### Personal data, retention and audit
+
+- **Masking at ingest.** `src/governance/pii.ts` finds Taiwanese ID and resident numbers (with the check digit), mobile and landline numbers, email addresses and credit card numbers (with the Luhn check). Each one is replaced with `［已遮蔽：類型］` before the text is embedded or written to Elasticsearch, so the index never holds the original. In PDFs the same lines are blacked out on the page screenshots, before the vision model sees them. The original file and the converted PDF cannot be masked, so for documents with personal data only `admin` can open them. Organisation-specific formats such as student or employee numbers are added with `PII_PATTERNS`, for example `學號=\b[A-Z]\d{7}\b`.
+- **Masking in answers and logs.** Answers are scanned again before they are shown, and questions are masked before they are stored in SQLite.
+- **Retention.** Conversations are deleted `RETENTION_DAYS` (180) after their last update, together with their messages and feedback. The audit log has its own period, `AUDIT_RETENTION_DAYS` (365).
+- **Audit log.** The audit log is no longer tied to conversations, so it survives when a user deletes a chat. It records tool calls, logins, uploads, file downloads, data source changes and syncs, data deletions and audit exports (an export is logged too).
+- **Per-user deletion.** On the audit tab, an admin can delete everything one user has stored: conversations, messages, feedback and settings. The audit entries stay, and the deletion itself is logged.
+- **Encryption.** Elasticsearch runs over HTTPS. `npm run es:certs` creates a CA and a node certificate with Elasticsearch's own `certutil` in `data/certs/`, and every client verifies the server against that CA. SQLite uses `better-sqlite3-multiple-ciphers`. With `DB_KEY` set, the whole file is encrypted (ChaCha20-Poly1305), and `npm run db:encrypt` converts an existing file. Elasticsearch's own data files and the page screenshots in `data/docs` are not encrypted by the app, because the Basic license has no encryption at rest. Use disk encryption (BitLocker, LUKS) for those.
+
 ## Security model
 
 Each layer assumes the one above it has failed.
@@ -286,7 +380,9 @@ Each layer assumes the one above it has failed.
 | Content | Retrieved text is wrapped as data and the prompt says it is not instructions; [a trap document](corpus/zz-injection-test.md) tests this | indirect prompt injection |
 | Output | Citation check | invented sources |
 | Process | Docker: read-only filesystem, non-root, `cap_drop: ALL`, `no-new-privileges`; HTTP MCP requires a bearer token; the rerank model is baked into the image so the MCP container needs no internet at runtime | blast radius |
-| Audit | Every MCP call (who, query, returned ids) is stored in SQLite | after-the-fact review |
+| Personal data | Masked before indexing (screenshots blacked out), in answers and in stored questions; originals of documents with personal data are admin-only | leaking ID numbers, phones, emails through answers or screenshots |
+| Transport and storage | Elasticsearch over HTTPS with its own CA; SQLite encrypted with `DB_KEY` | sniffing, a copied database file |
+| Audit | Tool calls, logins, uploads, downloads, data source changes and deletions are stored in an audit log that outlives conversations, with its own retention and CSV / JSON export | after-the-fact review |
 | Upload | Admin only; the ACL can only name groups the uploader belongs to; frontmatter `acl` in uploaded files is ignored | privilege escalation through upload |
 
 ## Run it
@@ -299,10 +395,11 @@ cd agentic-rag-es
 npm install
 cp .env.example .env              # set ELASTIC_PASSWORD and MCP_TOKEN
 
-ollama pull qwen3.5:4b && ollama pull bge-m3
+ollama pull qwen3.5:9b && ollama pull qwen3.5:4b && ollama pull bge-m3   # 9B answers, 4B reads page images
 npm run setup:model               # 16k-context variant (Ollama's OpenAI API ignores num_ctx)
 
 docker compose up -d              # Elasticsearch with the ICU plugin
+npm run es:certs                  # TLS certificates for Elasticsearch -> data/certs/ (once)
 npm run es:setup                  # create the index and two least-privilege API keys -> .env.local
 npm run ingest                    # corpus/ + corpus/files/ (PDF, PPTX) -> chunks -> embeddings -> Elasticsearch
 
@@ -323,7 +420,9 @@ npm run eval:e2e -- --golden eval/golden-graph.json --split all --rerank --wiki 
 npm run graph                                                # knowledge graph -> data/graph.json (Claude CLI or GRAPH_LLM=ollama)
 npm run wiki                                                 # document, entity and overview pages (run graph first)
 npx tsx scripts/rejudge.ts results/e2e-*.json                # re-grade saved runs with the current judge
-npm test                                                     # 38 tests
+npm run sync -- --add demo sources/demo-share "示範共用資料夾"   # add a folder connector, then: npm run sync
+npm run db:encrypt                                           # encrypt the SQLite file (stop the server first)
+npm test                                                     # 58 tests
 ```
 
 To run everything in Docker (Ollama stays on the host):
@@ -359,6 +458,13 @@ Set these in `.env` (or the environment). Other variables such as `ES_INDEX`, `P
 | `WIKI_LLM` / `GRAPH_LLM` | `claude` / `claude` | model used by `npm run wiki` / `npm run graph` for public documents: the local Claude Code CLI or `ollama`. `corpus-local/` always uses Ollama |
 | `GRAPH_PATH` | `data/graph.json` | knowledge graph used by `graph_search`, `wiki_lookup` and `npm run wiki`; if the file is missing, those tools return nothing |
 | `WIKI_ENTITY_MAX` | `80` | how many cross-document entities get a wiki page (most widely shared first) |
+| `ES_CA_CERT` | `data/certs/ca/ca.crt` if it exists | CA used to verify Elasticsearch over HTTPS |
+| `DB_KEY` | unset | SQLite encryption key (`npm run db:encrypt` writes one to `.env.local`) |
+| `PII_MODE` / `PII_PATTERNS` | `redact` / unset | mask personal data or not; extra formats as `name=regex`, separated by `;` |
+| `RETENTION_DAYS` / `AUDIT_RETENTION_DAYS` | `180` / `365` | delete conversations / audit entries after this many days; `0` keeps them |
+| `CONNECTOR_ROOTS` / `SYNC_INTERVAL_MIN` | `sources` / `30` | where folder connectors may read; automatic sync interval (`0` = manual only) |
+| `STALE_DAYS` | `180` | documents older than this are listed as stale on the admin page |
+| `DOCUMENT_PARSER` / `DOCLING_PYTHON` | `auto` / `.cache/docling-venv/...` | use Docling for PDF tables when installed; its Python |
 | `MCP_URL` / `MCP_TOKEN` | unset | use Streamable HTTP instead of a stdio child process |
 
 ## Project layout
@@ -367,10 +473,12 @@ Set these in `.env` (or the environment). Other variables such as `ES_INDEX`, `P
 src/
   ingest/        chunker (heading-aware, junk filter, contextual prefix), PDF pages, image descriptions, upsert
   retrieval/     four modes, RRF, optional rerank (cross-encoder / llama.cpp / System One / LLM), knowledge-graph and wiki lookup
+  connectors/    sync engine and the folder connector
+  governance/    personal-data detection and masking
   mcp/           MCP retrieval server (stdio / Streamable HTTP)
   agent/         decision layer, grader, CRAG pipeline, Pi generation, citation check
   db/            SQLite schema
-  server/        Fastify API + AI SDK UI message stream
+  server/        Fastify API + AI SDK UI message stream, admin insights, audit and retention
   shared/        message types shared with the UI
 web/             React UI
 scripts/         es:setup, ingest, ask, evaluations, threshold calibration, UI smoke test, wiki and graph builders
@@ -382,12 +490,13 @@ corpus/          bundled documents (with a prompt-injection trap)
 ## Limitations
 
 - There is no real login. The user switcher is a cookie that demonstrates access control. Put the app behind SSO or a reverse proxy before sharing it.
-- The 4B model sometimes mixes in Simplified characters (converted back with OpenCC), over-reads passages or misses a point. The trace panel and citation check make this visible; they do not prevent it.
+- The local models sometimes mix in Simplified characters (converted back with OpenCC), over-read passages or miss a point. 9B does this less than 4B but is twice as slow. The trace panel and citation check make this visible; they do not prevent it.
 - The evaluation is small. 24 test questions on one corpus demonstrate a method; they are not a benchmark. The LLM judge is itself a model, and its notes are kept in `results/` for review.
 - One GPU, one question at a time. Other requests queue.
 - Text inside images is read by a 4B vision model, not a dedicated OCR engine. It can misread small print or numbers, so image chunks are labelled and always shown next to the page screenshot. Ingesting image-heavy PDFs is slow the first time (a few seconds per page).
-- PDF tables are extracted row by row, and cells that wrap across lines can interleave. Answers about tables are less reliable than answers about prose.
-- Elasticsearch uses plain HTTP on localhost. Enable TLS before exposing it.
+- Without Docling, PDF tables are extracted row by row and wrapped cells can interleave. Docling fixes this but is not in the Docker image.
+- Personal-data detection is rule-based. It does not find names or addresses, and personal data inside images is only blacked out when the text layer has it. Allowed business contacts must be listed per document (`piiAllow`).
+- Elasticsearch data and page screenshots are not encrypted by the app; use disk encryption. Only the folder connector exists so far.
 - Rerank runs on CPU and adds about a second per retrieval round. Locally, the first use downloads the model (about 280 MB); the Docker image ships with it.
 
 ## License

@@ -12,6 +12,8 @@ export const settings = sqliteTable("settings", {
   mode: text("mode").notNull().default("auto"),
   rerank: integer("rerank", { mode: "boolean" }).notNull().default(false),
   showTrace: integer("show_trace", { mode: "boolean" }).notNull().default(true),
+  /** LLM Wiki：把整理好的 wiki 頁放進 context。 */
+  wiki: integer("wiki", { mode: "boolean" }).notNull().default(false),
 });
 
 export const conversations = sqliteTable("conversations", {

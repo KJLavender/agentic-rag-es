@@ -43,4 +43,5 @@ export interface SettingsView {
   mode: Settings["mode"];
   rerank: boolean;
   showTrace: boolean;
+  wiki: boolean;
 }

@@ -54,6 +54,13 @@ export interface PipelineResult {
   trace: Trace;
 }
 
+/** 回答裡哪些像個資的字串原樣出現在給模型看的片段裡（匯入時已經放行的值）。 */
+function shownValues(answer: string, shown: string): string[] {
+  const out: string[] = [];
+  for (const m of answer.matchAll(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+|\+?[\d()][\d()\s-]{6,}\d|[A-Z][1289]\d{8}/g)) if (shown.includes(m[0])) out.push(m[0]);
+  return out;
+}
+
 /** 多個查詢變體的結果用 RRF 合併。 */
 function fuse(lists: Passage[][]): Passage[] {
   const merged = new Map<string, Passage & { fused: number }>();
@@ -216,8 +223,10 @@ export async function runPipeline(
   gen.toolPassages.push(...wikiSources);
   const known = new Set([...context, ...gen.toolPassages].map((p) => p.id));
   const v = verifyCitations(gen.answer, known);
-  // 個資：片段在匯入時已經遮過，這裡防的是模型自己寫出來的（例如從圖片描述或對話上文）
-  const pii = redact(v.answer);
+  // 個資：片段在匯入時已經遮過，這裡防的是模型自己寫出來的（例如從圖片描述或對話上文）。
+  // 片段裡原樣出現的值是匯入時放行的（公務聯絡方式），不再遮
+  const shownText = [...context, ...gen.toolPassages].map((p) => p.content).join("\n");
+  const pii = redact(v.answer, undefined, Object.keys(redact(v.answer, true).found).length ? shownValues(v.answer, shownText) : []);
   if (Object.keys(pii.found).length) {
     v.answer = pii.text;
     v.notes.push(`回答裡的個資已遮蔽：${Object.keys(pii.found).join("、")}`);

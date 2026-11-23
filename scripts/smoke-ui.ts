@@ -18,11 +18,11 @@ await page.selectOption(".panel select >> nth=0", "guest");
 await page.locator(".sidebar button.primary").click();
 await shot("1-empty");
 
-await page.getByRole("button", { name: "AIOps v2 為什麼要把 agent 拆開？" }).click();
+await page.getByRole("button", { name: "AIOps v2 為什麼要把 agent 拆開？", exact: true }).click();
 await page.locator(".status").waitFor({ timeout: 30_000 }).catch(() => {});
 await shot("2-streaming");
 await waitAnswer(1);
-await page.locator(".source-head").first().click();
+await page.locator(".ev-head").first().click();
 await page.locator(".trace summary").first().click();
 await shot("3-answer");
 
@@ -37,14 +37,14 @@ await waitAnswer(3);
 await shot("5-out-of-scope");
 
 await page.selectOption(".panel select >> nth=0", "admin");
-await page.getByRole("button", { name: "管理" }).click();
+await page.getByRole("button", { name: "管理", exact: true }).click();
 await page.locator(".stats").waitFor();
 await shot("6-insights");
 await page.locator(".tabs button", { hasText: "文件" }).click();
 await page.locator(".docs table tbody tr").first().waitFor();
 await shot("7-documents");
 await page.locator(".tabs button", { hasText: "資料來源" }).click();
-await page.locator(".docs table").first().waitFor();
+await page.waitForLoadState("networkidle");
 await shot("8-sources");
 await page.locator(".tabs button", { hasText: "稽核" }).click();
 await page.locator(".docs table tbody tr").first().waitFor();

@@ -19,7 +19,7 @@ const EXAMPLES = ["AIOps v2 為什麼要把 agent 拆開？", "整天開著電�
 export function App() {
   const [user, setUser] = useState<UserView | null>(null);
   const [users, setUsers] = useState<UserView[]>([]);
-  const [settings, setSettings] = useState<SettingsView>({ mode: "auto", rerank: false, showTrace: true });
+  const [settings, setSettings] = useState<SettingsView>({ mode: "auto", rerank: false, showTrace: true, wiki: false });
   const [conversations, setConversations] = useState<ConversationView[]>([]);
   const [conversationId, setConversationId] = useState<string | undefined>();
   const [status, setStatus] = useState("");
@@ -141,6 +141,10 @@ export function App() {
           <label className="check">
             <input type="checkbox" checked={settings.rerank} onChange={(e) => updateSettings({ rerank: e.target.checked })} />
             Cross-encoder rerank（較準，每題多 1～2 秒）
+          </label>
+          <label className="check">
+            <input type="checkbox" checked={settings.wiki} onChange={(e) => updateSettings({ wiki: e.target.checked })} />
+            LLM Wiki（整理好的跨文件頁面，全局／多跳題較準）
           </label>
           <label className="check">
             <input type="checkbox" checked={settings.showTrace} onChange={(e) => updateSettings({ showTrace: e.target.checked })} />

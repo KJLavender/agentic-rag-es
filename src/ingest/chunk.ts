@@ -9,6 +9,8 @@ export interface ParsedDoc {
   /** frontmatter 的 updated 或 date（YYYY-MM-DD）。 */
   updatedAt?: string;
   owner?: string;
+  /** frontmatter 的 pii_allow：不用遮蔽的公務聯絡方式，逗號分隔。 */
+  piiAllow?: string[];
 }
 
 export interface Chunk {
@@ -58,6 +60,7 @@ export function parseDocument(raw: string, fileName: string): ParsedDoc {
     body,
     ...(isoDate(meta.updated || meta.date) ? { updatedAt: isoDate(meta.updated || meta.date) } : {}),
     ...(meta.owner ? { owner: meta.owner } : {}),
+    ...(meta.pii_allow ? { piiAllow: meta.pii_allow.split(",").map((s) => s.trim()).filter(Boolean) } : {}),
   };
 }
 

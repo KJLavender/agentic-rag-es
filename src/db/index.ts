@@ -13,7 +13,8 @@ CREATE TABLE IF NOT EXISTS settings (
   user_id TEXT PRIMARY KEY REFERENCES users(id),
   mode TEXT NOT NULL DEFAULT 'auto',
   rerank INTEGER NOT NULL DEFAULT 0,
-  show_trace INTEGER NOT NULL DEFAULT 1
+  show_trace INTEGER NOT NULL DEFAULT 1,
+  wiki INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS conversations (
   id TEXT PRIMARY KEY,
@@ -97,6 +98,9 @@ export function openDb(path = config.dbPath) {
   sqlite.pragma("journal_mode = WAL");
   sqlite.pragma("foreign_keys = ON");
   sqlite.exec(DDL);
+  // 舊的資料庫：補上後來加的欄位
+  const cols = (sqlite.prepare("PRAGMA table_info(settings)").all() as { name: string }[]).map((c) => c.name);
+  if (!cols.includes("wiki")) sqlite.exec("ALTER TABLE settings ADD COLUMN wiki INTEGER NOT NULL DEFAULT 0");
   const insert = sqlite.prepare("INSERT OR IGNORE INTO users (id, name, groups) VALUES (?, ?, ?)");
   for (const u of SEED_USERS) insert.run(u.id, u.name, JSON.stringify(u.groups));
   return drizzle(sqlite, { schema });

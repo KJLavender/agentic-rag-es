@@ -9,6 +9,10 @@
     "title": "資安事件通報與處理 SOP",
     "acl": [
       "public"
+    ],
+    "piiAllow": [
+      "security@yunqiao.example",
+      "0900-000-711"
     ]
   },
   "dc-inspection.pdf": {

@@ -4,7 +4,7 @@
 
 在聊天框問一個問題，系統會去你的文件裡找出相關段落，讓語言模型只根據這些段落寫出答案，並標明用了哪幾段。文件裡查不到時，它會回答「沒有相關資料」，不會用猜的。
 
-這種做法叫 RAG（retrieval-augmented generation，檢索增強生成）：先搜尋，再讓模型只靠搜尋到的內容回答。整個系統跑在一台機器上：Elasticsearch（搜尋引擎）放在 Docker，兩個模型透過 Ollama 跑在 8 GB 顯示卡上，`qwen3.5:4b` 負責寫答案，`bge-m3` 負責產生 embedding（用一串數字代表文字的意思，拿來找意思相近的段落）。
+這種做法叫 RAG（retrieval-augmented generation，檢索增強生成）：先搜尋，再讓模型只靠搜尋到的內容回答。整個系統跑在一台機器上：Elasticsearch（搜尋引擎）放在 Docker，兩個模型透過 Ollama 跑在 8 GB 顯示卡上，`qwen3.5:9b` 負責寫答案，`bge-m3` 負責產生 embedding（用一串數字代表文字的意思，拿來找意思相近的段落）。
 
 ![聊天畫面](docs/images/chat.png)
 
@@ -20,7 +20,8 @@
 - 每個被引用的 PDF 或 PowerPoint 片段，介面都會顯示那一頁的截圖（用到的幾行框起來）、引用原文，以及「開啟原文第 N 頁」的連結。
 - 「要怎麼做」的問題用固定格式回答：摘要、前置條件、照原文順序的全部步驟（每步附來源）、注意事項。系統會把前後片段一起抓進來，避免跨頁的步驟漏掉。
 - 權限是以文件為單位。MCP server 會在每個 Elasticsearch 查詢裡加上權限條件，模型改不了。
-- 聊天介面有串流回答、編號引用、過程面板（決策、每一輪檢索、評審結果、工具呼叫）、對話紀錄、設定、讚／倒讚和文件上傳。SQLite 存使用者、設定、對話、每則訊息的完整 trace、回饋和 MCP 稽核紀錄。
+- 聊天介面有串流回答、編號引用、過程面板（決策、每一輪檢索、評審結果、工具呼叫）、對話紀錄、設定、讚／倒讚和文件上傳。SQLite 存使用者、設定、對話、每則訊息的完整 trace、回饋和稽核紀錄。
+- 給團隊用的部分（見[給一個團隊用](#給一個團隊用)）：資料夾連接器自動同步文件並沿用來源權限；管理頁看使用狀況、答不出來的問題、過期文件和稽核紀錄；匯入和回答時遮蔽個資；紀錄有保存期限。
 
 ## 運作方式
 
@@ -38,7 +39,7 @@ Backend（Fastify）                                    SQLite
    v
 MCP retrieval server（唯讀）                          Ollama（宿主機 GPU）
  search(mode, query, k, rerank) / get_document  --->  bge-m3 embedding
- 每個 ES 查詢都套 ACL filter，寫稽核紀錄，             qwen3.5:4b（16k context 變體）
+ 每個 ES 查詢都套 ACL filter，寫稽核紀錄，             qwen3.5:9b（16k context 變體）
  選用的 cross-encoder rerank（CPU）
    |  只能讀一個 index 的 API key
    v
@@ -229,6 +230,51 @@ LLM Wiki：`npm run wiki` 事先讓模型寫好 wiki 頁，跟片段存在一起
 
 評分方式：評審（`qwen3.5:9b`）原本只看回答引用片段的前 6,000 字。光總覽頁就超過這個長度，所以從總覽頁拿來的正確內容會被判成「沒根據」。現在上限改成 16,000 字，上面每一次執行都用 `scripts/rejudge.ts` 照新上限重新評分（不重跑問答）。評審仍然有雜訊：g06 六次的回答都正確，它有三次判錯；正確的內容如果引用錯了片段，也會被當成沒根據。新題組一題大約 8 個百分點，原本的驗收組一題大約 4 個百分點。
 
+### 回答模型：4B 還是 9B
+
+wiki 把證據送進了 context，但 4B 模型常常串不起來。所以我比較了 `qwen3.5:4b` 和 `qwen3.5:9b`，每個步驟（決策、評審、回答）都用同一個模型。同時在回答的提示裡加了三條規則：
+
+- 問題需要時，把兩件事串起來（「先找 A 用哪個模型，再找那個模型在 B 的分數」）；
+- 兩份文件說法不同時，以新的為準；
+- 引用 wiki 頁時，附上它裡面標的原文片段 id。
+
+評分方式也改了。9B 不該評自己的回答，所以評審改用本機的 Claude Code CLI（Sonnet）；證據在 `corpus-local/` 的題目仍用本機評審。Claude 對「無據內容」比 `qwen3.5:9b` 嚴格很多，所以這些數字不能跟前面的表格比。下面每種設定各跑一次，提示和評審都一樣。
+
+| 原本的驗收組（24 題加 7 題陷阱題） | 4B | 4B + wiki | 9B | 9B + wiki |
+|---|---|---|---|---|
+| 答案正確 | 79% | 92% | 96% | 96% |
+| 需要的證據句有幾成進了 context | 83% | 96% | 92% | 96% |
+| 有無據內容（越低越好） | 42% | 58% | 29% | 46% |
+| 引用查核通過 | 96% | 83% | 96% | 92% |
+| 陷阱題通過（人工複核後） | 6/7 | 7/7 | 7/7 | 7/7 |
+| 平均耗時 | 7.4 秒 | 8.2 秒 | 13.7 秒 | 14.8 秒 |
+
+| 全局／多跳 12 題 | 4B | 4B + wiki | 9B | 9B + wiki |
+|---|---|---|---|---|
+| 答案正確 | 58% | 67% | 58% | 75% |
+| 需要的證據句有幾成進了 context | 56% | 79% | 60% | 88% |
+| 證據全部進了 context 的題目 | 17% | 58% | 25% | 75% |
+| 平均耗時 | 8.5 秒 | 11.7 秒 | 19.5 秒 | 19.6 秒 |
+
+- 在原本的驗收組，9B 答對比較多（96% 對 79%），無據內容比較少（29% 對 42%），也沒有犯 4B 那題陷阱題的錯：文件沒寫，4B 卻說「不支援 WhatsApp」。代價是時間大約多一倍。8GB 顯示卡放不下整個 9B，有一部分跑在 CPU 上。
+- wiki 對兩個模型的全局題和多跳題都有幫助。9B 開 wiki 後，「證據全部到齊」的題目從 25% 升到 75%，答對從 58% 升到 75%。4B 進步比較少，因為證據都到齊了，它還是常常串不起來。
+- 開 wiki 時兩個模型的「無據內容」都變多。看評審的說明，一部分是真的：9B 有時會自己補上文件沒寫的解釋，例如設計理由。另一部分是引用方式造成的：它從 wiki 頁拿了「AIOps HomeLab」或某個表名這類名稱，卻引用原文片段，而那個片段裡沒有這個詞，評審只看得到原文，就判成沒有根據。
+- 現在預設用 9B（`LLM_MODEL=rag-qwen3.5-9b`）。wiki 是聊天設定裡的一個勾選框，預設不開。如果速度比較重要，可以換回 4B。
+
+### 表格：pdf.js 還是 Docling
+
+pdf.js 是一行一行讀頁面，表格的儲存格換行時會跟旁邊的格子交錯（「不可刪除 7 天內的快**磁碟空間不足**照」）。[Docling](https://github.com/docling-project/docling) 是 IBM 開源的版面分析工具，會找出表格，並以列和欄的形式回傳。本機有裝的話（`.cache/docling-venv`），每個表格範圍裡的行會換成一個 Markdown 表格，放在表格原本的位置。章節標題、閱讀順序、截圖上的框線（整個表格）都保留；太長的表格依列切開，每段都重複表頭。Docling 只在本機跑，所以 `corpus-local/` 的真實 PDF 一樣不會送出去。模型載入後，兩頁的 PDF 大約要 10 秒。
+
+| 檔案題 17 題加 4 題陷阱題（9B） | pdf.js | Docling |
+|---|---|---|
+| Hybrid + rerank 的 MRR@10 | 0.941 | 0.971 |
+| 答案正確 | 94% | 100% |
+| 有無據內容 | 29% | 12% |
+| 引用查核通過 | 94% | 88% |
+| 陷阱題通過 | 4/4 | 4/4 |
+
+最明顯的是「9 月有幾起事件要人工處理？」：數字在表格裡。用 pdf.js 時，模型把事件總數（39 起）當成人工處理數；用 Docling 答對 10 起。17 題跑一次只能看方向，不能當證明。有裝 Docling 就會自動使用（`DOCUMENT_PARSER=auto`）。Docker image 沒有裝它，容器裡會退回 pdf.js。
+
 ### 端到端（驗收組）
 
 答案由 `rag-qwen3.5-4b` 生成，用比生成模型大的 `qwen3.5:9b` 當評審，再人工抽查。陷阱題用規則判分（禁止字串、是否拒答），不用 LLM。
@@ -273,6 +319,54 @@ LLM Wiki：`npm run wiki` 事先讓模型寫好 wiki 頁，跟片段存在一起
 | SQLite，不用 Redis | 一台機器、一個 app。Redis 要等到多個 app 實例共用 session 才划算。 |
 | rerank 放在 MCP server、用小模型 | 任何 MCP client 都能在任一模式加 `rerank=true`。`bge-reranker-base` 在兩組都比 `bge-reranker-v2-m3`（int8）準，時間只要三分之一。開 rerank 時只查改寫後的問題：20 個候選的 Hit@5 已經是 100%，每個查詢變體都 rerank 只會讓 CPU 時間成倍增加。 |
 
+## 給一個團隊用
+
+前面的部分負責回答問題。這一節講團隊實際要用時還需要的東西：文件要保持最新、要看得到哪裡出問題、個資和紀錄要有規則。
+
+### 連接器：讓文件自動保持同步
+
+連接器把別的系統裡的文件複製進索引，並且持續同步。目前只有一個讀資料夾的連接器，本機資料夾或掛載的網路磁碟都可以。同步引擎（`src/connectors/sync.ts`）是共用的，之後要接 Google Drive 或 Confluence，只要寫「列出檔案、版本和權限」的那一段。
+
+每次同步時（預設每 30 分鐘，或在管理頁按「立即同步」），每個檔案都會跟上次存下來的狀態比較：
+
+| 來源裡的變化 | 處理方式 |
+|---|---|
+| 新檔案 | 切塊、算向量、建索引 |
+| 內容變了（修改時間或大小） | 重新建索引；沒變的片段沿用舊向量 |
+| 只有權限變了 | 直接改 `acl` 和 `owner`，不重算向量 |
+| 檔案被刪了 | 從索引移除，連同頁面截圖和原檔 |
+
+權限跟檔案伺服器一樣從來源繼承。任何資料夾都可以放一個 `_access.json`，例如 `{ "groups": ["team"], "owner": "平台維運部" }`，底下的檔案都會繼承；單一檔案可以用 `files` 另外指定。往上找都沒有 `_access.json` 的檔案，只有 `admin` 看得到。檔案裡自己寫的 `acl` 不採信。一個檔案壞掉不會讓整次同步失敗，下次同步會再試。`sources/demo-share/` 是一個小範例，有一個公開資料夾和一個 team 資料夾。
+
+```bash
+npm run sync -- --add demo sources/demo-share "示範共用資料夾"
+npm run sync
+```
+
+資料夾路徑必須在 `CONNECTOR_ROOTS`（預設 `sources/`）底下，所以沒辦法透過管理頁讀 server 上任意的資料夾。
+
+### 新文件優先
+
+片段現在多了 `updated_at` 和 `owner`，來源是 frontmatter（`updated:`、`owner:`）；連接器同步的文件則用來源系統的資料。回答模型看得到每個片段的日期，提示裡規定兩份文件說法不同時以新的為準，並說明舊版本怎麼寫。範例資料夾裡，2024 和 2026 兩版 VPN 規範的閒置斷線時間不一樣（30 分鐘和 15 分鐘）。
+
+### 管理頁
+
+「管理」按鈕（只有 admin 看得到）有四個分頁：
+
+- 使用狀況：每天的問題數、答不出來的比例、被決策層擋下幾題、👍/👎、平均和 P95 耗時。也會列出「缺口」：答不出來、被當成範圍外擋下、或被按 👎 的問題，同樣的問題合併計數。缺口通常代表少了文件，或文件的寫法跟大家的問法對不上。這一頁也看得到每份文件被引用幾次（其中幾次在 👎 的回答裡），以及超過 `STALE_DAYS`（180）天沒更新的文件和它們的負責人。「下載 👎 評測候選題」會把被按 👎 的問題匯出成 `golden.json` 格式，必要重點和證據句故意留空：模型答錯了，不能拿它的回答當標準答案。
+- 文件：負責人、最後更新日期（過期會標出來）、文件從哪裡來（上傳、連接器或 wiki）、遮蔽了哪些類型的個資。
+- 資料來源：新增資料夾、立即同步、啟用或停用、移除（連同它的文件），以及上次同步的結果。
+- 稽核：依日期、使用者、動作篩選，預覽，匯出 CSV 或 JSON。
+
+### 個資、保存期限與稽核
+
+- **匯入時遮蔽：** `src/governance/pii.ts` 會找出身分證和居留證字號（會驗檢查碼）、手機和市話、Email、信用卡號（會驗 Luhn），在算向量、寫進 Elasticsearch 之前換成「［已遮蔽：類型］」，索引裡不留原文。PDF 的頁面截圖上，同樣的那幾行會在看圖模型讀之前先塗黑。原檔和轉出的 PDF 沒辦法遮，所以含個資的文件只有 `admin` 能開。學號、員工編號這類組織自己的格式，用 `PII_PATTERNS` 加，例如 `學號=\b[A-Z]\d{7}\b`。
+- **回答和紀錄也遮蔽：** 回答送出前再掃一次；問題存進 SQLite 之前先遮蔽。
+- **保存期限：** 對話在最後更新後 `RETENTION_DAYS`（180）天刪除，訊息和回饋跟著刪。稽核紀錄有自己的期限 `AUDIT_RETENTION_DAYS`（365）。
+- **稽核紀錄：** 稽核紀錄不再綁著對話，使用者刪掉對話它也還在。會記錄工具呼叫、登入、上傳、開啟原始檔、資料來源的變更和同步、刪除資料、匯出稽核（匯出本身也會記一筆）。
+- **刪除單一使用者的資料：** 管理者可以在稽核分頁刪掉某個使用者存下的所有東西：對話、訊息、回饋和設定。稽核紀錄保留，刪除這件事也會記一筆。
+- **加密：** Elasticsearch 走 HTTPS。`npm run es:certs` 會用 Elasticsearch 自己的 `certutil`，在 `data/certs/` 產生 CA 和節點憑證，每個連線都用這個 CA 驗證伺服器。SQLite 改用 `better-sqlite3-multiple-ciphers`：設了 `DB_KEY` 就整個檔案加密（ChaCha20-Poly1305），`npm run db:encrypt` 可以把現有的檔案轉過去。Elasticsearch 自己的資料檔和 `data/docs` 裡的頁面截圖，app 沒有加密，因為 Basic 授權沒有靜態加密。這部分請用磁碟加密（BitLocker、LUKS）。
+
 ## 安全模型
 
 每一層都假設上一層已經被突破。
@@ -286,7 +380,9 @@ LLM Wiki：`npm run wiki` 事先讓模型寫好 wiki 頁，跟片段存在一起
 | 內容 | 檢索內容包成資料區塊，prompt 明說不是指令；用[陷阱文件](corpus/zz-injection-test.md)測試 | 間接 prompt injection |
 | 輸出 | 引用查核 | 編造來源 |
 | 程序 | Docker：唯讀檔案系統、非 root、`cap_drop: ALL`、`no-new-privileges`；HTTP 模式的 MCP 要 Bearer token；rerank 模型在 build 時就放進 image，MCP 容器執行時不需要外網 | 爆炸半徑 |
-| 稽核 | 每次 MCP 呼叫（誰、查什麼、回了哪些片段）都存進 SQLite | 事後追查 |
+| 個資 | 建索引前遮蔽（截圖塗黑）、回答和存下來的問題也遮；含個資文件的原檔只有 admin 能開 | 身分證、電話、Email 透過回答或截圖外洩 |
+| 傳輸與儲存 | Elasticsearch 走 HTTPS（自己的 CA）；SQLite 用 `DB_KEY` 加密 | 被監聽、資料庫檔案被複製 |
+| 稽核 | 工具呼叫、登入、上傳、下載、資料來源變更、刪除資料都寫進稽核紀錄；不隨對話刪除，有自己的保存期限，可匯出 CSV／JSON | 事後追查 |
 | 上傳 | 只有 admin；acl 只能選自己有的群組；上傳檔案裡的 frontmatter `acl` 不採信 | 透過上傳提權 |
 
 ## 執行方式
@@ -299,10 +395,11 @@ cd agentic-rag-es
 npm install
 cp .env.example .env              # 設定 ELASTIC_PASSWORD 和 MCP_TOKEN
 
-ollama pull qwen3.5:4b && ollama pull bge-m3
+ollama pull qwen3.5:9b && ollama pull qwen3.5:4b && ollama pull bge-m3   # 9B 寫答案，4B 看頁面圖片
 npm run setup:model               # 建 16k context 的變體（Ollama 的 OpenAI 介面會忽略 num_ctx）
 
 docker compose up -d              # 裝好 ICU plugin 的 Elasticsearch
+npm run es:certs                  # Elasticsearch 的 TLS 憑證 -> data/certs/（只要一次）
 npm run es:setup                  # 建索引、發兩把最小權限的 API key -> .env.local
 npm run ingest                    # corpus/ + corpus/files/（PDF、PPTX）-> 切塊 -> embedding -> Elasticsearch
 
@@ -323,7 +420,9 @@ npm run eval:e2e -- --golden eval/golden-graph.json --split all --rerank --wiki 
 npm run graph                                                # 知識圖譜 -> data/graph.json（Claude CLI，或設 GRAPH_LLM=ollama）
 npm run wiki                                                 # 文件頁、實體頁、總覽頁（先跑 graph）
 npx tsx scripts/rejudge.ts results/e2e-*.json                # 用目前的評審重新評分已存的結果
-npm test                                                     # 38 個測試
+npm run sync -- --add demo sources/demo-share "示範共用資料夾"   # 新增資料夾連接器，之後 npm run sync
+npm run db:encrypt                                           # 加密 SQLite 檔案（先關掉 server）
+npm test                                                     # 58 個測試
 ```
 
 要全部放進 Docker（Ollama 留在宿主機）：
@@ -359,6 +458,13 @@ docker compose --env-file .env --env-file .env.local --profile app up -d --build
 | `WIKI_LLM` / `GRAPH_LLM` | `claude` / `claude` | `npm run wiki` / `npm run graph` 處理公開文件用的模型：本機 Claude Code CLI 或 `ollama`；`corpus-local/` 一律用 Ollama |
 | `GRAPH_PATH` | `data/graph.json` | `graph_search`、`wiki_lookup` 和 `npm run wiki` 用的知識圖譜；檔案不存在時這些工具回傳空結果 |
 | `WIKI_ENTITY_MAX` | `80` | 最多替幾個跨文件實體建 wiki 頁（出現在越多文件的越先建） |
+| `ES_CA_CERT` | 有 `data/certs/ca/ca.crt` 就用它 | 用來驗證 HTTPS 的 Elasticsearch |
+| `DB_KEY` | 不設 | SQLite 加密金鑰（`npm run db:encrypt` 會產生一把寫進 `.env.local`） |
+| `PII_MODE` / `PII_PATTERNS` | `redact` / 不設 | 要不要遮蔽個資；額外的格式寫成 `名稱=正規表示式`，用 `;` 隔開 |
+| `RETENTION_DAYS` / `AUDIT_RETENTION_DAYS` | `180` / `365` | 對話／稽核紀錄保留天數；`0` 表示不刪 |
+| `CONNECTOR_ROOTS` / `SYNC_INTERVAL_MIN` | `sources` / `30` | 資料夾連接器能讀的位置；自動同步間隔（`0` = 只手動） |
+| `STALE_DAYS` | `180` | 超過幾天沒更新的文件列為過期 |
+| `DOCUMENT_PARSER` / `DOCLING_PYTHON` | `auto` / `.cache/docling-venv/...` | 有裝 Docling 就用它抽 PDF 表格；它的 Python |
 | `MCP_URL` / `MCP_TOKEN` | 未設定 | 改用 Streamable HTTP，而不是 stdio 子程序 |
 
 ## 專案結構
@@ -367,10 +473,12 @@ docker compose --env-file .env --env-file .env.local --profile app up -d --build
 src/
   ingest/        切塊（依標題、濾掉垃圾片段、章節前綴）、PDF 頁面、圖片描述、upsert
   retrieval/     四種模式、RRF、選用的 rerank（cross-encoder／llama.cpp／System One／LLM）、知識圖譜與 wiki 查詢
+  connectors/    同步引擎和資料夾連接器
+  governance/    個資偵測與遮蔽
   mcp/           MCP retrieval server（stdio / Streamable HTTP）
   agent/         決策層、評審、CRAG 流程、Pi 生成、引用查核
   db/            SQLite schema
-  server/        Fastify API + AI SDK UI message stream
+  server/        Fastify API + AI SDK UI message stream、管理頁統計、稽核與保存期限
   shared/        跟前端共用的訊息型別
 web/             React 介面
 scripts/         es:setup、ingest、ask、評測、門檻校準、網頁冒煙測試、摘要頁與知識圖譜建置
@@ -382,12 +490,13 @@ corpus/          內建文件（含一份 prompt injection 陷阱）
 ## 限制
 
 - 沒有真正的登入。切換身分只是個 cookie，用來示範權限控制。要給別人用之前，請放在 SSO 或反向代理後面。
-- 4B 模型偶爾會混進簡體字（用 OpenCC 轉回繁體）、過度解讀片段或漏掉重點。過程面板和引用查核讓問題看得見，但擋不住。
+- 本機模型偶爾會混進簡體字（用 OpenCC 轉回繁體）、過度解讀片段或漏掉重點。9B 比 4B 少，但慢一倍。過程面板和引用查核讓問題看得見，但擋不住。
 - 評測規模小。單一語料、驗收組 24 題是方法示範，不是 benchmark。LLM 評審本身也是模型，它的評語都留在 `results/` 供複核。
 - 一張 GPU，一次一題，其他請求會排隊。
 - 圖片裡的字是 4B 的看圖模型讀的，不是專門的 OCR 引擎，小字或數字可能讀錯；所以圖片片段都會標示，並附上頁面截圖。圖片多的 PDF 第一次匯入會比較慢（每頁幾秒）。
-- PDF 表格是一列一列抽出來的，跨行的儲存格會交錯，問表格內容沒有問一般段落準。
-- Elasticsearch 在 localhost 上走 HTTP。對外開放前要開 TLS。
+- 沒裝 Docling 時，PDF 表格是一列一列抽出來的，跨行的儲存格會交錯。Docling 能解決，但 Docker image 裡沒有。
+- 個資偵測是規則式的，抓不到人名和地址；圖片裡的個資只有在文字層有那段字時才會塗黑。可以放行的公務聯絡方式要逐份文件列出（`piiAllow`）。
+- Elasticsearch 的資料和頁面截圖 app 沒有加密，請用磁碟加密。連接器目前只有資料夾一種。
 - Rerank 在 CPU 上跑，每輪檢索多約 1 秒。本機第一次使用會下載模型（約 280 MB）；Docker image 已經內建。
 
 ## 授權

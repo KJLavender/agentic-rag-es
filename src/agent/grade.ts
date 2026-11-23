@@ -40,7 +40,14 @@ export async function grade(question: string, passages: Passage[]): Promise<Grad
   const docs = passages
     .map((p) => `<passage id="${p.id}" title="${p.title}" section="${p.section}">\n${p.content.slice(0, 500)}\n</passage>`)
     .join("\n");
-  const g = await llmJson<Grade>(SYSTEM, `問題：${question}\n\n<passages>\n${docs}\n</passages>`, SCHEMA, { numPredict: 300 });
+  let g: Grade;
+  try {
+    g = await llmJson<Grade>(SYSTEM, `問題：${question}\n\n<passages>\n${docs}\n</passages>`, SCHEMA, { numPredict: 600 });
+  } catch (e) {
+    if (!(e instanceof SyntaxError)) throw e;
+    // 評審的 JSON 被截斷或格式不對：不要讓整題失敗，保留前三筆、不再重查，交給生成端判斷
+    return { sufficient: true, relevant_ids: passages.slice(0, 3).map((p) => p.id), missing: "評審輸出格式錯誤，保留前三筆", next_query: "", next_mode: "hybrid" };
+  }
   const known = new Set(passages.map((p) => p.id));
   g.relevant_ids = (g.relevant_ids ?? []).filter((id) => known.has(id));
   if (!MODES.includes(g.next_mode)) g.next_mode = "hybrid";

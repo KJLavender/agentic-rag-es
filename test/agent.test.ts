@@ -65,3 +65,10 @@ test("大小寫寫錯的 id 不會被截成半段", () => {
 test("粗體夾在中間的「查不到」也認得", () => {
   assert.equal(verifyCitations("知識庫中**沒有**關於這件事的相關資料。", known).status, "no_answer");
 });
+
+test("saysNoData：「沒有資料顯示…」開頭也算拒答，句中提到「沒有資料」的正常回答不算", async () => {
+  const { saysNoData } = await import("../src/agent/verify.js");
+  assert.equal(saysNoData("沒有資料顯示 japan-trip-bot 支援 WhatsApp。"), true);
+  assert.equal(saysNoData("**沒有相關資料**。"), true);
+  assert.equal(saysNoData("備份失敗時，如果快照裡沒有資料要先檢查儲存庫 [es-backup-sop#4]。"), false);
+});

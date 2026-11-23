@@ -55,7 +55,7 @@ function currentUser(req: FastifyRequest): UserView {
 
 function getSettings(userId: string): SettingsView {
   const s = db.select().from(schema.settings).where(eq(schema.settings.userId, userId)).get();
-  return { mode: (s?.mode ?? "auto") as SettingsView["mode"], rerank: s?.rerank ?? false, showTrace: s?.showTrace ?? true };
+  return { mode: (s?.mode ?? "auto") as SettingsView["mode"], rerank: s?.rerank ?? false, showTrace: s?.showTrace ?? true, wiki: s?.wiki ?? false };
 }
 
 app.get("/api/health", async () => ({ ok: true, llm: await llmUp() }));
@@ -74,7 +74,13 @@ app.put<{ Body: Partial<SettingsView> }>("/api/settings", async (req, reply) => 
   const cur = getSettings(user.id);
   const mode = req.body?.mode ?? cur.mode;
   if (mode !== "auto" && !MODES.includes(mode)) return reply.code(400).send({ error: "mode 不正確" });
-  const next = { userId: user.id, mode, rerank: Boolean(req.body?.rerank ?? cur.rerank), showTrace: Boolean(req.body?.showTrace ?? cur.showTrace) };
+  const next = {
+    userId: user.id,
+    mode,
+    rerank: Boolean(req.body?.rerank ?? cur.rerank),
+    showTrace: Boolean(req.body?.showTrace ?? cur.showTrace),
+    wiki: Boolean(req.body?.wiki ?? cur.wiki),
+  };
   db.insert(schema.settings).values(next).onConflictDoUpdate({ target: schema.settings.userId, set: next }).run();
   return getSettings(user.id);
 });
@@ -189,7 +195,7 @@ app.post<{ Body: { conversationId?: string; text: string } }>("/api/chat", async
         auditBuffer = [];
         const started = Date.now();
         const res = await runPipeline(
-          { question: text, history, groups: user.groups, settings: { mode: settings.mode, rerank: settings.rerank } },
+          { question: text, history, groups: user.groups, settings: { mode: settings.mode, rerank: settings.rerank, wiki: settings.wiki } },
           retrieval,
           (e) => {
             if (e.type === "text") writer.write({ type: "text-delta", id: textId, delta: e.delta });

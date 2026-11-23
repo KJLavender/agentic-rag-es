@@ -27,3 +27,8 @@ test("redact：不把一般數字、版本號、檢查碼不對的字串當成�
 test("redact：PII_MODE=off 時原樣回傳", () => {
   assert.equal(redact("A123456789", false).text, "A123456789");
 });
+
+test("redact：allow 裡的值（公務聯絡方式）不遮，其他照樣遮；比對忽略連字號和大小寫", () => {
+  const r = redact("資安信箱 Security@yunqiao.example、值班 0900000711；承辦人手機 0912-345-678。", true, ["security@yunqiao.example", "0900-000-711"]);
+  assert.equal(r.text, "資安信箱 Security@yunqiao.example、值班 0900000711；承辦人手機 ［已遮蔽：手機］。");
+});

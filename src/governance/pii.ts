@@ -6,6 +6,8 @@
  *
  * 內建台灣常見格式：身分證／居留證字號（驗檢查碼）、手機、市話、Email、信用卡號（驗 Luhn）。
  * 組織自己的格式（學號、員工編號）用 PII_PATTERNS 加，例如 PII_PATTERNS="學號=\b[A-Z]\d{7}\b;員工編號=\bE\d{6}\b"。
+ * 公司的公務聯絡方式（資安專線的信箱、值班手機）不是個資，但格式一樣：文件負責人可以在文件的中繼資料列出例外
+ * （_meta.json 的 piiAllow、frontmatter 的 pii_allow），只放行列出的那幾個值，其他照樣遮蔽。
  * 規則式偵測抓不到人名和地址，這是已知限制（見 README）。
  */
 import { config } from "../config.js";
@@ -72,14 +74,21 @@ export interface Redaction {
   found: Record<string, number>;
 }
 
-/** 找出個資並換成「［已遮蔽：類型］」。關掉（PII_MODE=off）時原樣回傳。 */
-export function redact(text: string, enabled = config.piiMode !== "off"): Redaction {
+const digits = (s: string) => s.replace(/[\s()+-]/g, "").toLowerCase();
+
+/**
+ * 找出個資並換成「［已遮蔽：類型］」。關掉（PII_MODE=off）時原樣回傳。
+ * allow：放行的值（比對時忽略空白、括號、連字號和大小寫）。
+ */
+export function redact(text: string, enabled = config.piiMode !== "off", allow: string[] = []): Redaction {
   const found: Record<string, number> = {};
   if (!enabled || !text) return { text, found };
+  const allowed = new Set(allow.map(digits));
   let out = text;
   for (const d of detectors()) {
     out = out.replace(d.re, (m) => {
       if (d.valid && !d.valid(m)) return m;
+      if (allowed.has(digits(m))) return m;
       found[d.type] = (found[d.type] ?? 0) + 1;
       return `［已遮蔽：${d.type}］`;
     });

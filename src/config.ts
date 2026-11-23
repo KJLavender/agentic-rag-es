@@ -12,7 +12,8 @@ const env = (name: string, fallback: string) => process.env[name]?.trim() || fal
 const num = (name: string, fallback: number) => Number(process.env[name] ?? fallback);
 
 export const config = {
-  esUrl: env("ES_URL", "http://127.0.0.1:9200"),
+  /** 有 npm run es:certs 產生的 CA 就預設走 HTTPS。 */
+  esUrl: env("ES_URL", existsSync("data/certs/ca/ca.crt") ? "https://127.0.0.1:9200" : "http://127.0.0.1:9200"),
   esIndex: env("ES_INDEX", "rag-chunks"),
   esIngestApiKey: process.env.ES_INGEST_API_KEY ?? "",
   esSearchApiKey: process.env.ES_SEARCH_API_KEY ?? "",
@@ -22,8 +23,9 @@ export const config = {
   dbKey: process.env.DB_KEY ?? "",
 
   ollamaUrl: env("OLLAMA_URL", "http://127.0.0.1:11434"),
-  /** npm run setup:model 從 LLM_BASE_MODEL 建出來的 16k context 變體；決策、評審、生成共用，GPU 只載一份。 */
-  llmModel: env("LLM_MODEL", "rag-qwen3.5-4b"),
+  /** npm run setup:model 從 LLM_BASE_MODEL 建出來的 16k context 變體；決策、評審、生成共用，GPU 只載一份。
+   *  預設 9B：驗收組答對率比 4B 高（README「回答模型」），但每題慢一倍；8GB 顯示卡放不下全部，會有一部分跑在 CPU。 */
+  llmModel: env("LLM_MODEL", "rag-qwen3.5-9b"),
   llmNumCtx: num("LLM_NUM_CTX", 16384),
   llmTimeoutMs: num("LLM_TIMEOUT_MS", 120_000),
   embedModel: env("EMBED_MODEL", "bge-m3"),

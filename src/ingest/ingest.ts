@@ -39,6 +39,8 @@ export interface DocMeta {
   updatedAt?: string;
   owner?: string;
   sourceId?: string;
+  /** 文件負責人核可、不用遮蔽的值（公務聯絡方式）。 */
+  piiAllow?: string[];
 }
 
 /**
@@ -50,9 +52,9 @@ export async function upsert(meta: DocMeta, rawChunks: ChunkInput[]): Promise<In
   // 個資在寫進索引、算向量之前遮蔽：ES 裡不留原文（PDF 頁面在 ingestFile 已經先遮過，這裡是最後一道）
   const piiTypes = new Set<string>();
   const chunks = rawChunks.map((c) => {
-    const r = redact(c.content);
+    const r = redact(c.content, undefined, meta.piiAllow);
     Object.keys(r.found).forEach((t) => piiTypes.add(t));
-    const lines = c.layout?.lines.map((l) => ({ ...l, t: redact(l.t).text }));
+    const lines = c.layout?.lines.map((l) => ({ ...l, t: redact(l.t, undefined, meta.piiAllow).text }));
     return { ...c, content: r.text, ...(lines ? { layout: { lines } } : {}) };
   });
   for (const c of rawChunks) for (const t of c.pii ?? []) piiTypes.add(t);
@@ -141,6 +143,7 @@ export async function ingestDocument(raw: string, fileName: string, aclOverride?
       updatedAt: doc.updatedAt ?? extra.updatedAt,
       owner: doc.owner ?? extra.owner,
       sourceId: extra.sourceId,
+      piiAllow: [...(doc.piiAllow ?? []), ...(extra.piiAllow ?? [])],
     },
     chunks.map((c) => ({ heading_path: c.headingPath, content: c.content, position: c.position })),
   );
@@ -155,6 +158,7 @@ export interface FileMeta {
   updatedAt?: string;
   owner?: string;
   sourceId?: string;
+  piiAllow?: string[];
 }
 
 /**
@@ -182,7 +186,7 @@ export async function ingestFile(data: Buffer, fileName: string, meta: FileMeta)
     const pages = rawPages.map((p) => ({
       ...p,
       lines: p.lines.map((l) => {
-        const r = redact(l.text);
+        const r = redact(l.text, undefined, meta.piiAllow);
         if (!Object.keys(r.found).length) return l;
         Object.keys(r.found).forEach((t) => piiTypes.add(t));
         piiBoxes.set(p.page, [...(piiBoxes.get(p.page) ?? []), l.box]);
@@ -208,7 +212,7 @@ export async function ingestFile(data: Buffer, fileName: string, meta: FileMeta)
     }));
     const imageChunks = await describeImagePages(doc, pages, dir, String(title), ext === "pdf" ? "第 # 頁" : "投影片 #", textChunks.length);
     const res = await upsert(
-      { docId, title: String(title), source: meta.source ?? fileName, acl: meta.acl, fileType: ext, updatedAt: meta.updatedAt, owner: meta.owner, sourceId: meta.sourceId },
+      { docId, title: String(title), source: meta.source ?? fileName, acl: meta.acl, fileType: ext, updatedAt: meta.updatedAt, owner: meta.owner, sourceId: meta.sourceId, piiAllow: meta.piiAllow },
       [...textChunks, ...imageChunks],
     );
     return { ...res, pages: pages.length, imagePages: imageChunks.length, ...(tables ? { tables: tables.length } : {}) };
