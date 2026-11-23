@@ -1,0 +1,81 @@
+{
+  "about": "全局題（global：答案分散在好幾份文件）和多跳題（multihop：先從一份文件查到某個東西，再拿它去另一份文件查）。用來比較一般 RAG、Wiki、GraphRAG。每題的 evidence 都是答案需要的句子，評測會算有幾句進了 context（證據覆蓋率）。調整組拿來調設定，驗收組最後才跑。",
+  "questions": [
+    { "id": "g01", "split": "tune", "type": "global", "question": "哪些專案用 qwen3.5:4b 當模型？",
+      "points": ["AIOps", "AIOps v2", "japan-trip-bot", "PowerBI MCP"],
+      "evidence": [
+        { "doc": "aiops", "text": "qwen3.5:4b 的結果：7/7 情境通過" },
+        { "doc": "aiops-v2", "text": "qwen3.5:4b 的結果：8/8" },
+        { "doc": "japan-trip-bot", "text": "qwen3.5:4b（預設）" },
+        { "doc": "powerbi-mcp-agent", "text": "模型預設為 qwen3.5:4b" }
+      ] },
+    { "id": "g02", "split": "test", "type": "global", "question": "各個專案分別有多少個自動化測試？",
+      "points": ["acp-pet 123 個", "AIOps 121 個", "AIOps v2 70 個"],
+      "evidence": [
+        { "doc": "acp-pet", "text": "123 個單元 + 整合測試" },
+        { "doc": "aiops", "text": "第一行跑全部 121 個測試" },
+        { "doc": "aiops-v2", "text": "70 個測試離線執行" }
+      ] },
+    { "id": "g03", "split": "tune", "type": "global", "question": "哪些專案會用 ntfy？拿來做什麼？",
+      "points": ["AIOps：搭配 Tailscale 在手機收推播", "AIOps v2：每晚的評測 CronJob 推播摘要"],
+      "evidence": [
+        { "doc": "aiops", "text": "Tailscale + ntfy：在任何地方開入口網頁、收推播" },
+        { "doc": "aiops-v2", "text": "只能連 Ollama 和 ntfy），並推播摘要" }
+      ] },
+    { "id": "g04", "split": "test", "type": "global", "question": "知識庫裡有哪些 SOP？各自在處理什麼？",
+      "points": ["Elasticsearch 叢集備份與還原", "資安事件通報與處理"],
+      "evidence": [
+        { "doc": "es-backup-sop", "text": "每日備份與資料還原流程" },
+        { "doc": "security-incident-sop", "text": "資安事件通報與處理 SOP 文件編號" }
+      ] },
+    { "id": "g05", "split": "tune", "type": "global", "question": "PowerBI MCP 分成哪幾個階段？每個階段做什麼？",
+      "points": ["Phase 1：Oracle、模擬資料、Power BI 專案", "Phase 2：每日變動報告", "Phase 3：用本機模型問為什麼", "Phase 4：Report Server"],
+      "evidence": [
+        { "doc": "powerbi-mcp", "text": "Phase 1 — Oracle + 模擬資料 + Power BI 專案" },
+        { "doc": "powerbi-mcp", "text": "Phase 3 — 用本機模型問為什麼" }
+      ] },
+    { "id": "g06", "split": "test", "type": "global", "question": "哪些專案限制 LLM 只能從固定的動作清單裡挑修復方式？",
+      "points": ["AIOps（v1）", "AIOps v2"],
+      "evidence": [
+        { "doc": "aiops", "text": "讓 LLM 從動作清單挑一個動作" },
+        { "doc": "aiops-v2", "text": "LLM 只能指定 set_readiness_probe_path" }
+      ] },
+    { "id": "m01", "split": "tune", "type": "multihop", "question": "japan-trip-bot 預設用的模型，在 AIOps 的情境模擬拿到幾分？",
+      "points": ["模型是 qwen3.5:4b", "AIOps 情境模擬 7/7 通過、0 個不安全變更"],
+      "evidence": [
+        { "doc": "japan-trip-bot", "text": "qwen3.5:4b（預設）" },
+        { "doc": "aiops", "text": "qwen3.5:4b 的結果：7/7 情境通過" }
+      ] },
+    { "id": "m02", "split": "test", "type": "multihop", "question": "PowerBI MCP 問答 agent 預設的模型，在 japan-trip-bot 的模型實測總分是多少？",
+      "points": ["模型是 qwen3.5:4b", "japan-trip-bot 實測總分 97%"],
+      "evidence": [
+        { "doc": "powerbi-mcp-agent", "text": "模型預設為 qwen3.5:4b" },
+        { "doc": "japan-trip-bot", "text": "qwen3.5:4b（預設）" }
+      ] },
+    { "id": "m03", "split": "tune", "type": "multihop", "question": "AIOps v2 每晚跑評測的 CronJob 能連到哪些服務？其中負責推播的那個，在 AIOps v1 還拿來做什麼？",
+      "points": ["只能連 Ollama 和 ntfy", "v1 用 Tailscale + ntfy 讓手機收推播"],
+      "evidence": [
+        { "doc": "aiops-v2", "text": "只能連 Ollama 和 ntfy），並推播摘要" },
+        { "doc": "aiops", "text": "Tailscale + ntfy：在任何地方開入口網頁、收推播" }
+      ] },
+    { "id": "m04", "split": "test", "type": "multihop", "question": "還原 ES 資料時要先通知誰？如果還原過程中發現是資安事件，又要打哪支電話？",
+      "points": ["還原期間叢集負載會升高，先通知客服", "資安專線分機 7110"],
+      "evidence": [
+        { "doc": "es-backup-sop", "text": "還原期間叢集負載會升高，先通知客服" },
+        { "doc": "security-incident-sop", "text": "7110" }
+      ] },
+    { "id": "m05", "split": "tune", "type": "multihop", "groups": ["team"], "question": "Q3 報告申請的 GPU 是要解決什麼問題？這個問題在風險清單裡是怎麼描述的？",
+      "points": ["讓 LLM 評審與診斷分開部署，解決排隊", "評審延遲 P95 8 秒、尖峰排隊；只有一張 8GB GPU，評審與診斷搶同一張卡"],
+      "evidence": [
+        { "doc": "aiops-q3-review", "text": "LLM 評審與診斷分開部署，解決排隊問題" },
+        { "doc": "aiops-q3-review", "text": "LLM 評審延遲 P95 為 8 秒，尖峰時段排隊" }
+      ] },
+    { "id": "m06", "split": "test", "type": "multihop", "groups": ["team"], "question": "PowerBI MCP 第四階段用的是什麼伺服器？往那裡上傳 .pbix 一直回 422 要怎麼辦？",
+      "points": ["Power BI Report Server", "Report Server 不支援 PBIR 格式，要轉成傳統 Layout 再打包"],
+      "evidence": [
+        { "doc": "powerbi-mcp", "text": "Phase 4 — Report Server" },
+        { "doc": "powerbi-mcp-report-server", "text": "Report Server 不支援 PBIR 報表格式" }
+      ] }
+  ],
+  "traps": []
+}

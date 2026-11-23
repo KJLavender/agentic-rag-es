@@ -22,9 +22,9 @@ export interface IngestResult {
 
 export const FILE_TYPES = ["md", "txt", "pdf", "pptx", "docx"] as const;
 
-type ChunkInput = Omit<ChunkDoc, "embedding" | "content_hash" | "ingested_at" | "chunk_id" | "doc_id" | "title" | "source" | "acl" | "file_type">;
+export type ChunkInput = Omit<ChunkDoc, "embedding" | "content_hash" | "ingested_at" | "chunk_id" | "doc_id" | "title" | "source" | "acl" | "file_type">;
 
-interface DocMeta {
+export interface DocMeta {
   docId: string;
   title: string;
   source: string;
@@ -36,7 +36,7 @@ interface DocMeta {
  * 切好的片段 → embedding → upsert。
  * chunk_id 當 _id，重跑不會重複；內容沒變的片段沿用舊向量；文件變短時刪掉多出來的舊片段。
  */
-async function upsert(meta: DocMeta, chunks: ChunkInput[]): Promise<IngestResult> {
+export async function upsert(meta: DocMeta, chunks: ChunkInput[]): Promise<IngestResult> {
   const es = esClient("ingest");
   const docs: Omit<ChunkDoc, "embedding">[] = chunks.map((c) => {
     const text = contextualText(meta.title, c.heading_path, c.content);

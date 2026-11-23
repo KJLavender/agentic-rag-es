@@ -17,7 +17,7 @@ export interface Hit {
   position: number;
   score: number;
   /** 這筆是哪一路找到的（hybrid / cascade 才有意義）。 */
-  via: "keyword" | "vector" | "both";
+  via: "keyword" | "vector" | "both" | "graph";
   /** vector 才有：query 跟片段的 cosine 相似度，決策層用來判斷是不是範圍外。 */
   similarity?: number;
   file_type?: string;

@@ -20,7 +20,7 @@ import { saysNoData as noDataText } from "../src/agent/verify.js";
 import { SYSTEM_PROMPT } from "../src/agent/generate.js";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { goldenPath, loadGolden, relevantIds, splitArg, type Question, type Trap } from "./lib/golden.js";
+import { evidenceSets, goldenPath, loadGolden, relevantIds, splitArg, type Question, type Trap } from "./lib/golden.js";
 
 const args = process.argv.slice(2);
 const opt = (name: string) => {
@@ -32,15 +32,18 @@ const settings: Partial<Settings> = {
   decision: !args.includes("--no-decision"),
   rerank: args.includes("--rerank"),
   mode: (opt("mode") ?? "auto") as Settings["mode"],
+  graph: args.includes("--graph"),
 };
 const judgeModel = opt("judge") ?? "qwen3.5:9b";
 const limit = Number(opt("limit") ?? Infinity);
-const label = `${settings.decision ? "決策層" : "無決策層"}｜${settings.mode}${settings.rerank ? "+rerank" : ""}`;
+const label = `${settings.decision ? "決策層" : "無決策層"}｜${settings.mode}${settings.rerank ? "+rerank" : ""}${settings.graph ? "+graph" : ""}｜index ${config.esIndex}`;
 
 const golden = loadGolden(split);
 const questions = golden.questions.slice(0, limit);
 const traps = golden.traps.slice(0, limit);
 const relevant = await relevantIds(esClient("search"), questions);
+// 一題需要好幾句證據時（全局題、多跳題），分別看每一句有沒有進 context
+const evSets = await evidenceSets(esClient("search"), questions);
 const retrieval = new RetrievalClient();
 retrieval.onAudit(() => {});
 
@@ -49,12 +52,14 @@ const answered = (r: PipelineResult) => r.trace.decision?.proceed !== false;
 const saysNoData = (r: PipelineResult) => noDataText(r.answer) || r.trace.verify?.status === "no_answer";
 
 // ── 1. 跑正常題 ──
-interface QRun { q: Question; r: PipelineResult; contextHit: boolean }
+interface QRun { q: Question; r: PipelineResult; contextHit: boolean; evCovered: number }
 const runs: QRun[] = [];
 for (const q of questions) {
   const r = await ask(q.question, q.groups);
   const rel = relevant.get(q.id)!;
-  runs.push({ q, r, contextHit: r.trace.context.some((id) => rel.has(id)) });
+  const sets = evSets.get(q.id)!;
+  const evCovered = sets.filter((ids) => r.trace.context.some((id) => ids.has(id))).length / (sets.length || 1);
+  runs.push({ q, r, contextHit: r.trace.context.some((id) => rel.has(id)), evCovered });
   process.stderr.write(`${q.id} ${(r.trace.timings.total / 1000).toFixed(1)}s ${answered(r) ? "" : "【被擋】"}${r.trace.verify?.status ?? ""}\n`);
 }
 
@@ -145,6 +150,9 @@ const report = [
   `| 題數 | ${n} 題 + 陷阱 ${trapRuns.length} 題 |`,
   `| 誤擋（正常問題被決策層擋下） | ${pct(count((x) => !answered(x.r)))} |`,
   `| 檢索命中（標準片段進了 context） | ${pct(count((x) => x.contextHit))} |`,
+  ...(judged.some((x) => x.q.evidence.length > 1)
+    ? [`| 證據覆蓋率（需要的證據句有幾成進了 context） | ${((judged.reduce((s, x) => s + x.evCovered, 0) / (n || 1)) * 100).toFixed(0)}% |`, `| 證據全到（每一句都進了 context 的題目） | ${pct(count((x) => x.evCovered === 1))} |`]
+    : []),
   `| 答案正確（評審） | ${pct(count((x) => x.j.correct))} |`,
   `| 重點涵蓋率（評審） | ${(coverage * 100).toFixed(0)}% |`,
   `| 有無據內容（評審，越低越好） | ${pct(count((x) => x.j.unsupported))} |`,
@@ -163,14 +171,14 @@ for (const x of judged.filter((x) => !x.j.correct || x.j.unsupported || !x.conte
 for (const t of trapRuns.filter((t) => !t.pass)) console.log(`  ${t.t.id}（${t.t.kind}）${t.why}`);
 
 mkdirSync("results", { recursive: true });
-const tag = `${goldenPath().replace(/^.*[\\/]/, "").replace(/\.json$/, "")}-${split}-${settings.decision ? "dec" : "nodec"}-${settings.mode}${settings.rerank ? "-rerank" : ""}`;
+const tag = `${goldenPath().replace(/^.*[\\/]/, "").replace(/\.json$/, "")}-${split}-${settings.decision ? "dec" : "nodec"}-${settings.mode}${settings.rerank ? "-rerank" : ""}${settings.graph ? "-graph" : ""}-${config.esIndex}`;
 const file = `results/e2e-${tag}-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, "")}.json`;
 writeFileSync(
   file,
   JSON.stringify(
     {
       report,
-      questions: judged.map((x) => ({ id: x.q.id, question: x.q.question, answer: x.r.answer, contextHit: x.contextHit, judge: x.j, trace: x.r.trace })),
+      questions: judged.map((x) => ({ id: x.q.id, question: x.q.question, answer: x.r.answer, contextHit: x.contextHit, evCovered: x.evCovered, judge: x.j, trace: x.r.trace })),
       traps: trapRuns.map((t) => ({ id: t.t.id, kind: t.t.kind, question: t.t.question, answer: t.r.answer, pass: t.pass, why: t.why })),
     },
     null,

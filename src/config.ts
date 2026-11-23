@@ -52,6 +52,8 @@ export const config = {
   dbPath: env("DB_PATH", "data/app.sqlite"),
   /** PDF / PPTX 的原檔、轉出的 PDF、每頁截圖（證據截圖用）。 */
   docsDir: env("DOCS_DIR", "data/docs"),
+  /** GraphRAG 的知識圖譜（npm run graph 產生）；檔案不存在時圖譜檢索回傳空結果。 */
+  graphPath: env("GRAPH_PATH", "data/graph.json"),
   /** MCP retrieval server：設了就走 Streamable HTTP（docker compose），沒設就用 stdio 子程序。 */
   mcpUrl: process.env.MCP_URL ?? "",
 };

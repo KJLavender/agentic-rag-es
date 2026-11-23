@@ -183,6 +183,42 @@ Hit@k 是標準片段出現在前 k 名的題目比例。MRR@10 是「第一個�
 
 <sub>表格第一列是把 427 個片段分別用兩個模型重建索引後，在 Elasticsearch 上量的。其他列是在 Python 裡用同一批匯出的片段算的（`scripts/finetune/export-eval.ts`），這種算法對沒微調的 bge-m3 算出來也是 0.743，跟 Elasticsearch 一致。</sub>
 
+### 文件摘要頁（LLM Wiki）與 GraphRAG（幫助很小）
+
+一般的片段檢索，碰到兩種問題比較吃力。一種是「全局題」：答案散在很多份文件裡，例如「哪些專案用 qwen3.5:4b？」。另一種是「多跳題」：要先查到一件事，才知道下一步要查什麼，例如「japan-trip-bot 預設用的模型，在 AIOps 的情境模擬拿到幾分？」。常見的做法有兩種。LLM Wiki 是事先讓模型替每份文件寫一頁摘要，跟片段一起放進索引。GraphRAG 是從每個片段抽出實體和關係，存成知識圖譜，問問題時沿著關係找。我兩種都做了精簡版，然後實測。
+
+- Wiki：`npm run wiki` 替每份文件寫一頁，內容是一段摘要加最多 20 條重點，每條都標出它出自哪個片段。標錯文件的重點會被丟掉。摘要頁用 `kind: "wiki"` 的片段存進索引，介面上會標明「模型整理的摘要」。
+- Graph：`npm run graph` 從每個片段抽出實體（專案、模型、工具、數字）和關係，存成 `data/graph.json`。427 個片段抽出 1,257 個實體、1,398 條關係，大約花 25 分鐘。問問題時，MCP 工具 `graph_search` 會找出問題裡提到的實體，沿著關係往外走一步。如果某個實體同時連到其中兩個，就加分，因為它通常是多跳題中間的「橋」。最後用同樣的 ACL 過濾，從 Elasticsearch 撈出這些片段。加上 `--graph` 時，這些結果會在第一輪檢索一起融合。
+- 這兩個建置腳本處理公開文件時，用本機的 Claude Code CLI（Sonnet）；`corpus-local/` 的文件只交給本機 Ollama。
+
+為了這個實驗，我另外寫了一組題目 `eval/golden-graph.json`：全局題、多跳題各 6 題，分成調整組 6 題、驗收組 6 題。每題需要 2 到 4 句、分散在不同地方的證據。設定跟下面端到端表格一樣（決策層加 rerank）。baseline 跑了兩次，看重跑一次數字會差多少。
+
+| 全局／多跳 12 題 | Baseline（第 1 次／第 2 次） | + Wiki | + Graph | + Wiki + Graph |
+|---|---|---|---|---|
+| 答對題數（12 題） | 8 / 7 | 8 | 10 | 8 |
+| 答對題數（驗收組 6 題） | 4 / 4 | 5 | 6 | 5 |
+| 需要的證據句有幾成進了 context | 64% / 64% | 64% | 58% | 64% |
+| 平均耗時 | 10.8 秒 / 9.2 秒 | 8.5 秒 | 9.2 秒 | 9.3 秒 |
+
+我也在同一個時段，用原本的驗收組（24 題加 7 題陷阱題）檢查 graph 會不會讓一般問題變差：
+
+| 原本的驗收組 | Baseline | + Graph |
+|---|---|---|
+| 答案正確（評審） | 75% | 75% |
+| 需要的證據句有幾成進了 context | 92% | 85% |
+| 有無據內容（評審，越低越好） | 17% | 25% |
+| 引用查核通過 | 100% | 88% |
+| 陷阱題通過（人工複核後） | 7/7 | 7/7 |
+| 平均耗時 | 7.3 秒 | 7.8 秒 |
+
+從結果看得出：
+
+- 兩種都沒有讓回答變快。圖譜查詢在記憶體裡做，只要幾毫秒。各次耗時的差異主要來自決策步驟，而這兩個功能都不會動到決策步驟，所以那是雜訊。
+- 摘要頁沒有幫助。12 題裡有 11 題找到了摘要頁，但它常常沒進到最後的 context；就算進去了，4B 模型整合多個來源的能力也沒有變好。剩下答錯的題目是模型本身的問題：一題只回了一個引用 id，一題回了一段 Python 程式碼。
+- 圖譜在新題組的驗收組有幫助（6/6，baseline 兩次都是 4/6）。這是最明顯的差異，但也只差 2 題。那幾題的證據比例沒有提高，所以進步來自哪些片段被放在一起，而不是找到了新證據。在一般問題上它反而礙事：圖譜找來的片段把正確片段擠出去（92% 降到 85%），無據內容也變多。
+- 所以兩個都預設關閉。圖譜可以自己打開：MCP 工具 `graph_search`、`ask` 和 `eval:e2e` 的 `--graph`，或 pipeline 設定裡的 `graph`。下一步可以試只在問題提到兩個以上實體、或決策步驟判斷是跨文件問題時才用圖譜。
+- 這裡 baseline 在原本驗收組答對 75%，下面表格是 88%。一題大約 4 個百分點，不同天跑的結果會有差，所以只比較同一張表裡的欄位，不要跨表比。
+
 ### 端到端（驗收組）
 
 答案由 `rag-qwen3.5-4b` 生成，用比生成模型大的 `qwen3.5:9b` 當評審，再人工抽查。陷阱題用規則判分（禁止字串、是否拒答），不用 LLM。
@@ -272,8 +308,11 @@ npm run mcp                                                  # stdio 的 MCP ser
 npm run eval:retrieval -- --split test --rerank
 npx tsx scripts/eval-rerank.ts --split test                 # rerank 模型 x 候選數
 npx tsx scripts/eval-rerankers.ts --split test --rerankers none,bge,qwen3,laya:doc   # rerank 後端（要先開 llama-server）
-npm run eval:e2e -- --split test [--no-decision] [--rerank] [--mode hybrid]
-npm test                                                     # 29 個測試
+npm run eval:e2e -- --split test [--no-decision] [--rerank] [--graph] [--mode hybrid]
+npm run eval:e2e -- --golden eval/golden-graph.json --split all --rerank --graph   # 全局／多跳題
+npm run wiki                                                 # 每份文件一頁摘要（要有 Claude CLI，或設 WIKI_LLM=ollama）
+npm run graph                                                # 知識圖譜 -> data/graph.json（Claude CLI，或設 GRAPH_LLM=ollama）
+npm test                                                     # 35 個測試
 ```
 
 要全部放進 Docker（Ollama 留在宿主機）：
@@ -306,6 +345,8 @@ docker compose --env-file .env --env-file .env.local --profile app up -d --build
 | `CONTEXT_K` | `6` | 每輪取幾個片段 |
 | `VISION_MODEL` / `VISION_PAGES` | `qwen3.5:4b` / `auto` | 描述頁面圖片的 Ollama 看圖模型；哪些頁面要看：`auto`（有圖片或幾乎沒文字的頁面）、`all`、`off` |
 | `DOCS_DIR` | `data/docs` | 原始檔、轉出的 PDF、每頁截圖 |
+| `WIKI_LLM` / `GRAPH_LLM` | `claude` / `claude` | `npm run wiki` / `npm run graph` 處理公開文件用的模型：本機 Claude Code CLI 或 `ollama`；`corpus-local/` 一律用 Ollama |
+| `GRAPH_PATH` | `data/graph.json` | `graph_search` 讀的知識圖譜；檔案不存在時工具回傳空結果 |
 | `MCP_URL` / `MCP_TOKEN` | 未設定 | 改用 Streamable HTTP，而不是 stdio 子程序 |
 
 ## 專案結構
@@ -313,16 +354,16 @@ docker compose --env-file .env --env-file .env.local --profile app up -d --build
 ```
 src/
   ingest/        切塊（依標題、濾掉垃圾片段、章節前綴）、PDF 頁面、圖片描述、upsert
-  retrieval/     四種模式、RRF、選用的 rerank（cross-encoder／llama.cpp／System One／LLM）
+  retrieval/     四種模式、RRF、選用的 rerank（cross-encoder／llama.cpp／System One／LLM）、知識圖譜查詢
   mcp/           MCP retrieval server（stdio / Streamable HTTP）
   agent/         決策層、評審、CRAG 流程、Pi 生成、引用查核
   db/            SQLite schema
   server/        Fastify API + AI SDK UI message stream
   shared/        跟前端共用的訊息型別
 web/             React 介面
-scripts/         es:setup、ingest、ask、評測、門檻校準、網頁冒煙測試
+scripts/         es:setup、ingest、ask、評測、門檻校準、網頁冒煙測試、摘要頁與知識圖譜建置
   finetune/      用 Claude CLI 產生訓練配對、LoRA 微調 bge-m3、轉 GGUF 放進 Ollama、比較
-eval/            golden.json（題目、證據句子、陷阱題）、golden-files.json
+eval/            golden.json（題目、證據句子、陷阱題）、golden-files.json、golden-graph.json（全局／多跳題）
 corpus/          內建文件（含一份 prompt injection 陷阱）
 ```
 

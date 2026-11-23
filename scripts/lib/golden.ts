@@ -9,8 +9,11 @@ export interface Question {
   id: string;
   split: "tune" | "test";
   question: string;
-  /** 題型（reranker 依題型拆開比）：fact 單一事實、multi 要綜合多段（含 SOP）、paraphrase 用詞跟文件差很多的口語問法。 */
-  type?: "fact" | "multi" | "paraphrase";
+  /**
+   * 題型：fact 單一事實、multi 要綜合多段（含 SOP）、paraphrase 用詞跟文件差很多的口語問法、
+   * global 答案分散在好幾份文件、multihop 要先查到一個東西再拿它去查另一份文件（eval/golden-graph.json）。
+   */
+  type?: "fact" | "multi" | "paraphrase" | "global" | "multihop";
   groups?: string[];
   points: string[];
   /**
@@ -78,6 +81,37 @@ export async function relevantIds(es: Client, questions: Question[]): Promise<Ma
     }
     if (!ids.size && !q.evidence.every((e) => e.image)) throw new Error(`${q.id} 的 evidence 在索引裡找不到，golden set 需要更新`);
     out.set(q.id, ids);
+  }
+  return out;
+}
+
+/** 每題「每一句 evidence」各自對到哪些片段。算證據覆蓋率用：答案要好幾句時，看有幾句進了 context。 */
+export async function evidenceSets(es: Client, questions: Question[]): Promise<Map<string, Set<string>[]>> {
+  const res = await es.search<ChunkDoc>({
+    index: config.esIndex,
+    size: 5000,
+    _source: ["chunk_id", "doc_id", "content", "page", "kind"],
+    query: { match_all: {} },
+  });
+  const chunks = res.hits.hits.map((h) => h._source!);
+  const out = new Map<string, Set<string>[]>();
+  for (const q of questions) {
+    out.set(
+      q.id,
+      q.evidence.map((e) => {
+        const ids = new Set<string>();
+        for (const c of chunks) {
+          if (c.doc_id !== e.doc) continue;
+          const hit = e.image ? c.kind === "image" && c.page === e.page : e.text !== undefined && normalize(c.content).includes(e.text);
+          if (hit) ids.add(c.chunk_id);
+        }
+        // wiki 頁（scripts/build-wiki.ts）引用了這句證據所在的片段，也算覆蓋到
+        for (const c of chunks) {
+          if (c.kind === "wiki" && c.doc_id === `wiki-${e.doc}` && [...ids].some((id) => c.content.includes(`[${id}]`))) ids.add(c.chunk_id);
+        }
+        return ids;
+      }),
+    );
   }
   return out;
 }

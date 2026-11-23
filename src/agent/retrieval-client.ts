@@ -17,8 +17,8 @@ export interface Passage {
   file_type?: string;
   /** PDF 頁碼、投影片編號。 */
   page?: number;
-  /** image：看圖模型描述的頁面圖片內容。 */
-  kind?: "image";
+  /** image：看圖模型描述的頁面圖片內容；wiki：模型整理的整份文件摘要頁。 */
+  kind?: "image" | "wiki";
   /** 片段每一行的文字和位置（0～1），證據截圖框線用。 */
   lines?: { t: string; b: [number, number, number, number] }[];
   content: string;
@@ -52,6 +52,7 @@ export class RetrievalClient {
         OLLAMA_URL: config.ollamaUrl,
         EMBED_MODEL: config.embedModel,
         EMBED_DIMS: String(config.embedDims),
+        GRAPH_PATH: config.graphPath,
       };
       await this.client.connect(
         new StdioClientTransport({ command: process.execPath, args: ["--import", "tsx", "src/mcp/main.ts"], env, stderr: "pipe" }),
@@ -81,6 +82,11 @@ export class RetrievalClient {
 
   getDocument(id: string, groups: string[]) {
     return this.call("get_document", { id }, groups);
+  }
+
+  /** GraphRAG：知識圖譜推薦的片段（圖譜沒建時是空的）。 */
+  graphSearch(query: string, k: number, groups: string[]) {
+    return this.call("graph_search", { query, k }, groups);
   }
 
   async listTools() {

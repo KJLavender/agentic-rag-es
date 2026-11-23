@@ -12,9 +12,11 @@ export interface Settings {
   rerank: boolean;
   /** 關掉決策層（評測消融用）：每個問題都直接進檢索。 */
   decision: boolean;
+  /** GraphRAG：第一輪檢索時，另外從知識圖譜找相連的片段一起融合（要先 npm run graph）。 */
+  graph: boolean;
 }
 
-export const DEFAULT_SETTINGS: Settings = { mode: "auto", rerank: false, decision: true };
+export const DEFAULT_SETTINGS: Settings = { mode: "auto", rerank: false, decision: true, graph: false };
 
 export interface RetrievalRound {
   round: number;
@@ -117,6 +119,8 @@ export async function runPipeline(
     queries.forEach((q) => tried.add(`${mode}|${q}`));
     const k = settings.rerank ? config.contextK : config.contextK + 2;
     const lists = await Promise.all(queries.map((q) => retrieval.search(mode, q, k, input.groups, settings.rerank)));
+    // 圖譜只在第一輪查：後面幾輪是評審改寫過的查詢，圖譜比對的是問題裡的實體，結果會一樣
+    if (settings.graph && round === 1) lists.push(await retrieval.graphSearch(standalone, k, input.groups));
     pool = fuse([pool, ...lists]);
     const candidates = pool.slice(0, config.contextK);
     const r: RetrievalRound = {

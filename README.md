@@ -183,6 +183,42 @@ The better a model did on the generated questions, the worse it did on the quest
 
 <sub>The first row of the sweep was measured in Elasticsearch after re-indexing all 427 chunks with each model. The other rows were computed in Python on the same exported chunks (`scripts/finetune/export-eval.ts`), which reproduces the Elasticsearch number for plain bge-m3 (0.743).</sub>
 
+### Document summaries (LLM Wiki) and GraphRAG (only a small gain)
+
+Plain chunk search has trouble with two kinds of questions. "Global" questions have answers spread over many documents ("which projects use qwen3.5:4b?"). "Multi-hop" questions need one fact to find the next ("the model japan-trip-bot uses by default: how did it score in AIOps' simulation?"). Two common fixes are an LLM Wiki, where a model writes a summary page for each document ahead of time and the pages are indexed next to the chunks, and GraphRAG, where entities and relations are extracted from every chunk into a knowledge graph that is followed at question time. I built a small version of each and measured them.
+
+- Wiki: `npm run wiki` writes one page per document. Each page has a short summary and up to 20 facts, and every fact cites the chunk it came from. Facts that cite a chunk outside that document are dropped. Pages are indexed as `kind: "wiki"` chunks, and the UI labels them as model-written summaries.
+- Graph: `npm run graph` extracts entities (projects, models, tools, numbers) and relations from each chunk into `data/graph.json`. For 427 chunks it found 1,257 entities and 1,398 relations, in about 25 minutes. At question time, the `graph_search` MCP tool finds the entities named in the question and follows their relations one step. It gives extra weight to an entity linked to two of them, which is the "bridge" in a multi-hop question. It then fetches those chunks from Elasticsearch with the same ACL filter. With `--graph`, these results are fused into the first retrieval round.
+- Both builders send public documents to the local Claude Code CLI (Sonnet). Documents in `corpus-local/` only go to local Ollama.
+
+For this I wrote a new question set, `eval/golden-graph.json`: 6 global and 6 multi-hop questions, split 6 tune and 6 test. Each needs 2 to 4 evidence sentences from different places. The settings are the same as in the end-to-end table below (decision layer and rerank). I ran the baseline twice to see how much a rerun moves the numbers.
+
+| 12 global / multi-hop questions | Baseline (run 1 / run 2) | + Wiki | + Graph | + Wiki + Graph |
+|---|---|---|---|---|
+| Answers correct, all 12 | 8 / 7 | 8 | 10 | 8 |
+| Answers correct, test half (6) | 4 / 4 | 5 | 6 | 5 |
+| Evidence sentences in the context | 64% / 64% | 64% | 58% | 64% |
+| Average time | 10.8 s / 9.2 s | 8.5 s | 9.2 s | 9.3 s |
+
+I also checked the graph against the normal test set (24 questions and 7 traps), in the same session:
+
+| Normal test set | Baseline | + Graph |
+|---|---|---|
+| Answers correct (judge) | 75% | 75% |
+| Evidence sentences in the context | 92% | 85% |
+| Contains unsupported claims (lower is better) | 17% | 25% |
+| Citation check passed | 100% | 88% |
+| Traps passed, after manual review | 7/7 | 7/7 |
+| Average time | 7.3 s | 7.8 s |
+
+What this shows:
+
+- Neither made answers faster. The graph lookup runs in memory and takes milliseconds. Most of the time differences between runs come from the decision step, which neither feature touches, so they are noise.
+- The wiki pages did not help. They were retrieved for 11 of the 12 questions but often did not make it into the final context. When they did, the 4B model was no better at combining sources. The remaining failures came from the model itself: one answer was only a citation id, and another was a block of Python code.
+- The graph helped on the test half of the new set (6/6, against 4/6 in both baseline runs). That is the clearest difference, but it is still only 2 questions. The evidence numbers did not rise there, so the gain came from which passages ended up together, not from finding new evidence. On normal questions it got in the way: graph passages pushed out the right passage (92% to 85%), and unsupported claims went up.
+- So both stay off by default. The graph is opt-in: the `graph_search` tool, `--graph` in `ask` and `eval:e2e`, and `graph` in the pipeline settings. A next step would be to call it only when a question names two or more entities, or when the decision step marks the question as cross-document.
+- The baseline scored 75% on the normal test set here, against 88% in the table below. One question is about 4 points, and runs on different days vary. Compare columns from the same table, not across tables.
+
 ### End to end (test set)
 
 Answers come from `rag-qwen3.5-4b`. They are graded by `qwen3.5:9b` (larger than the generator) and spot-checked by hand. Traps are scored by rules (forbidden strings, refusal), not by an LLM.
@@ -272,8 +308,11 @@ npm run mcp                                                  # MCP server on std
 npm run eval:retrieval -- --split test --rerank
 npx tsx scripts/eval-rerank.ts --split test                 # reranker models x candidate counts
 npx tsx scripts/eval-rerankers.ts --split test --rerankers none,bge,qwen3,laya:doc   # rerank backends (llama-server must be running)
-npm run eval:e2e -- --split test [--no-decision] [--rerank] [--mode hybrid]
-npm test                                                     # 29 tests
+npm run eval:e2e -- --split test [--no-decision] [--rerank] [--graph] [--mode hybrid]
+npm run eval:e2e -- --golden eval/golden-graph.json --split all --rerank --graph   # global / multi-hop questions
+npm run wiki                                                 # one summary page per document (needs the Claude CLI or WIKI_LLM=ollama)
+npm run graph                                                # knowledge graph -> data/graph.json (Claude CLI or GRAPH_LLM=ollama)
+npm test                                                     # 35 tests
 ```
 
 To run everything in Docker (Ollama stays on the host):
@@ -306,6 +345,8 @@ Set these in `.env` (or the environment). Other variables such as `ES_INDEX`, `P
 | `CONTEXT_K` | `6` | passages per round |
 | `VISION_MODEL` / `VISION_PAGES` | `qwen3.5:4b` / `auto` | Ollama vision model that describes page images; which pages: `auto` (pages with images or almost no text), `all` or `off` |
 | `DOCS_DIR` | `data/docs` | originals, converted PDFs and page screenshots |
+| `WIKI_LLM` / `GRAPH_LLM` | `claude` / `claude` | model used by `npm run wiki` / `npm run graph` for public documents: the local Claude Code CLI or `ollama`. `corpus-local/` always uses Ollama |
+| `GRAPH_PATH` | `data/graph.json` | knowledge graph read by `graph_search`; if the file is missing, the tool returns nothing |
 | `MCP_URL` / `MCP_TOKEN` | unset | use Streamable HTTP instead of a stdio child process |
 
 ## Project layout
@@ -313,16 +354,16 @@ Set these in `.env` (or the environment). Other variables such as `ES_INDEX`, `P
 ```
 src/
   ingest/        chunker (heading-aware, junk filter, contextual prefix), PDF pages, image descriptions, upsert
-  retrieval/     four modes, RRF, optional rerank (cross-encoder / llama.cpp / System One / LLM)
+  retrieval/     four modes, RRF, optional rerank (cross-encoder / llama.cpp / System One / LLM), knowledge-graph lookup
   mcp/           MCP retrieval server (stdio / Streamable HTTP)
   agent/         decision layer, grader, CRAG pipeline, Pi generation, citation check
   db/            SQLite schema
   server/        Fastify API + AI SDK UI message stream
   shared/        message types shared with the UI
 web/             React UI
-scripts/         es:setup, ingest, ask, evaluations, threshold calibration, UI smoke test
+scripts/         es:setup, ingest, ask, evaluations, threshold calibration, UI smoke test, wiki and graph builders
   finetune/      training pairs from Claude CLI, LoRA fine-tuning of bge-m3, GGUF export to Ollama, comparison
-eval/            golden.json (questions, evidence sentences, traps), golden-files.json
+eval/            golden.json (questions, evidence sentences, traps), golden-files.json, golden-graph.json (global / multi-hop)
 corpus/          bundled documents (with a prompt-injection trap)
 ```
 

@@ -21,7 +21,9 @@
     "eval:retrieval": "tsx scripts/eval-retrieval.ts",
     "eval:e2e": "tsx scripts/eval-e2e.ts",
     "test": "tsx --test test/*.test.ts",
-    "typecheck": "tsc --noEmit && tsc --noEmit -p web/tsconfig.json"
+    "typecheck": "tsc --noEmit && tsc --noEmit -p web/tsconfig.json",
+    "wiki": "tsx scripts/build-wiki.ts",
+    "graph": "tsx scripts/build-graph.ts"
   },
   "dependencies": {
     "@elastic/elasticsearch": "^9.5.1",
