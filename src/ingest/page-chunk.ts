@@ -40,7 +40,9 @@ export function joinLines(lines: { text: string; size?: number }[]): string {
     const b = l.size ?? 0;
     const sizeJump = a && b && Math.max(a, b) / Math.min(a, b) > 1.15;
     // 只看全形句尾標點：半形的 ? : ; 常出現在網址和指令裡（snap?wait_for_completion）
-    if (sizeJump || /[。：；！？）」』]/.test(prev) || /^(\d+[.、)]|[•\-*‧●○■□]|注意|禁止|[（(]\d)/.test(l.text)) out += "\n";
+    // 表格（Docling 轉成的 Markdown 表格，見 docling.ts）前後一定換行
+    const table = l.text.startsWith("|") || prev === "|";
+    if (table || sizeJump || /[。：；！？）」』]/.test(prev) || /^(\d+[.、)]|[•\-*‧●○■□]|注意|禁止|[（(]\d)/.test(l.text)) out += "\n";
     else if (/[A-Za-z0-9,]/.test(prev) && /[A-Za-z0-9]/.test(next)) out += " ";
     out += l.text;
   });

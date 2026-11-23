@@ -130,6 +130,22 @@ export async function renderPdfPages(doc: PDFDocumentProxy, outDir: string, targ
   return doc.numPages;
 }
 
+/** 把頁面截圖上的幾個區塊塗黑（座標是 0～1 的比例）。個資遮蔽用：索引裡的文字遮掉了，截圖也不能留。 */
+export async function blackout(file: string, boxes: [number, number, number, number][]): Promise<void> {
+  if (!boxes.length) return;
+  const { loadImage, createCanvas } = await import("@napi-rs/canvas");
+  const img = await loadImage(file);
+  const canvas = createCanvas(img.width, img.height);
+  const ctx = canvas.getContext("2d");
+  ctx.drawImage(img, 0, 0);
+  ctx.fillStyle = "#000000";
+  for (const [x0, y0, x1, y1] of boxes) {
+    const pad = 0.004;
+    ctx.fillRect((x0 - pad) * img.width, (y0 - pad) * img.height, (x1 - x0 + 2 * pad) * img.width, (y1 - y0 + 2 * pad) * img.height);
+  }
+  writeFileSync(file, canvas.toBuffer("image/jpeg", 82));
+}
+
 const IMAGE_OPS = new Set<number>([OPS.paintImageXObject, OPS.paintInlineImageXObject, OPS.paintImageMaskXObject, OPS.paintImageXObjectRepeat]);
 
 /** 每頁畫了幾張點陣圖（截圖、照片、掃描頁、貼上的圖表）。這些內容抽不出文字，要靠看圖模型。 */

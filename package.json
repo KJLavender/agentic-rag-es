@@ -23,7 +23,10 @@
     "test": "tsx --test test/*.test.ts",
     "typecheck": "tsc --noEmit && tsc --noEmit -p web/tsconfig.json",
     "wiki": "tsx scripts/build-wiki.ts",
-    "graph": "tsx scripts/build-graph.ts"
+    "graph": "tsx scripts/build-graph.ts",
+    "sync": "tsx scripts/sync.ts",
+    "db:encrypt": "tsx scripts/db-encrypt.ts",
+    "es:certs": "docker compose --profile certs run --rm es-certs"
   },
   "dependencies": {
     "@elastic/elasticsearch": "^9.5.1",
@@ -35,6 +38,7 @@
     "@napi-rs/canvas": "^1.0.11",
     "ai": "^7.0.136",
     "better-sqlite3": "^13.0.3",
+    "better-sqlite3-multiple-ciphers": "^13.2.0",
     "drizzle-orm": "^0.45.4",
     "fastify": "^5.12.5",
     "opencc-js": "^1.4.2",

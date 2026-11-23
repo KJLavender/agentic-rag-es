@@ -1,11 +1,29 @@
 name: agentic-rag-es
 
+# 第一次：先產生 ES 的 TLS 憑證（寫到 data/certs/，不進 git）：npm run es:certs
 # 只起 ES（開發用）：docker compose up -d
 # 全部起：docker compose --env-file .env --env-file .env.local --profile app up -d --build
 # （.env 放 ELASTIC_PASSWORD / MCP_TOKEN，.env.local 是 npm run es:setup 產生的兩把 API key；缺了的話容器啟動時會報錯）
 # Ollama 跑在宿主機（要 GPU），容器透過 host.docker.internal 連過去。
 
 services:
+  # 產生 CA 和 ES 的憑證（只跑一次；已經有就跳過）。主機上的程式用 data/certs/ca/ca.crt 驗證 ES。
+  es-certs:
+    image: agentic-rag-es/elasticsearch:9.5.5
+    profiles: [certs]
+    user: "0"
+    command: >
+      bash -c '
+        if [ ! -f /certs/ca/ca.crt ]; then
+          bin/elasticsearch-certutil ca --silent --pem -out /tmp/ca.zip && unzip -oq /tmp/ca.zip -d /certs;
+          printf "instances:\n  - name: es\n    dns: [localhost, elasticsearch]\n    ip: [127.0.0.1]\n" > /tmp/instances.yml;
+          bin/elasticsearch-certutil cert --silent --pem --in /tmp/instances.yml --ca-cert /certs/ca/ca.crt --ca-key /certs/ca/ca.key -out /tmp/certs.zip && unzip -oq /tmp/certs.zip -d /certs;
+        fi;
+        chown -R 1000:0 /certs && chmod 750 /certs/ca /certs/es && chmod 640 /certs/ca/ca.key /certs/es/es.key && chmod 644 /certs/ca/ca.crt /certs/es/es.crt;
+        echo "憑證在 data/certs/"'
+    volumes:
+      - ./data/certs:/certs
+
   elasticsearch:
     build:
       context: .
@@ -16,16 +34,20 @@ services:
     environment:
       - discovery.type=single-node
       - xpack.security.enabled=true
-      # 本機實驗用 HTTP；對外開放前要開 TLS
-      - xpack.security.http.ssl.enabled=false
+      # HTTPS：憑證由 es-certs 產生（npm run es:certs）
+      - xpack.security.http.ssl.enabled=true
+      - xpack.security.http.ssl.key=certs/es/es.key
+      - xpack.security.http.ssl.certificate=certs/es/es.crt
+      - xpack.security.http.ssl.certificate_authorities=certs/ca/ca.crt
       - ELASTIC_PASSWORD=${ELASTIC_PASSWORD:?set ELASTIC_PASSWORD in .env}
       - ES_JAVA_OPTS=-Xms1g -Xmx1g
     ports:
       - "127.0.0.1:9200:9200"
     volumes:
       - esdata:/usr/share/elasticsearch/data
+      - ./data/certs:/usr/share/elasticsearch/config/certs:ro
     healthcheck:
-      test: ["CMD-SHELL", "curl -s -u elastic:$$ELASTIC_PASSWORD http://localhost:9200/_cluster/health | grep -qE 'green|yellow'"]
+      test: ["CMD-SHELL", "curl -s --cacert config/certs/ca/ca.crt -u elastic:$$ELASTIC_PASSWORD https://localhost:9200/_cluster/health | grep -qE 'green|yellow'"]
       interval: 10s
       retries: 30
 
@@ -42,10 +64,13 @@ services:
       - RAG_NO_ENV_FILE=1
       - MCP_HTTP_PORT=8788
       - MCP_TOKEN=${MCP_TOKEN:-}
-      - ES_URL=http://elasticsearch:9200
+      - ES_URL=https://elasticsearch:9200
+      - ES_CA_CERT=/certs/ca.crt
       - ES_SEARCH_API_KEY=${ES_SEARCH_API_KEY:-}
       - OLLAMA_URL=http://host.docker.internal:11434
     extra_hosts: ["host.docker.internal:host-gateway"]
+    volumes:
+      - ./data/certs/ca/ca.crt:/certs/ca.crt:ro
     read_only: true
     tmpfs: [/tmp]
     cap_drop: [ALL]
@@ -63,15 +88,18 @@ services:
       - HOST=0.0.0.0
       - MCP_URL=http://mcp:8788/mcp
       - MCP_TOKEN=${MCP_TOKEN:-}
-      - ES_URL=http://elasticsearch:9200
+      - ES_URL=https://elasticsearch:9200
+      - ES_CA_CERT=/certs/ca.crt
       - ES_INGEST_API_KEY=${ES_INGEST_API_KEY:-}
       - OLLAMA_URL=http://host.docker.internal:11434
       - DB_PATH=/app/data/app.sqlite
+      - DB_KEY=${DB_KEY:-}
     extra_hosts: ["host.docker.internal:host-gateway"]
     ports:
       - "127.0.0.1:8787:8787"
     volumes:
       - appdata:/app/data
+      - ./data/certs/ca/ca.crt:/certs/ca.crt:ro
     read_only: true
     tmpfs: [/tmp]
     cap_drop: [ALL]

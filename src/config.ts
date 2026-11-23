@@ -16,6 +16,10 @@ export const config = {
   esIndex: env("ES_INDEX", "rag-chunks"),
   esIngestApiKey: process.env.ES_INGEST_API_KEY ?? "",
   esSearchApiKey: process.env.ES_SEARCH_API_KEY ?? "",
+  /** ES 走 HTTPS 時的 CA 憑證（npm run es:certs 產生在 data/certs/ca/ca.crt）。 */
+  esCaCert: env("ES_CA_CERT", existsSync("data/certs/ca/ca.crt") ? "data/certs/ca/ca.crt" : ""),
+  /** SQLite 加密金鑰（npm run db:encrypt 產生在 .env.local）；沒設就是不加密。 */
+  dbKey: process.env.DB_KEY ?? "",
 
   ollamaUrl: env("OLLAMA_URL", "http://127.0.0.1:11434"),
   /** npm run setup:model 從 LLM_BASE_MODEL 建出來的 16k context 變體；決策、評審、生成共用，GPU 只載一份。 */
@@ -52,6 +56,24 @@ export const config = {
   dbPath: env("DB_PATH", "data/app.sqlite"),
   /** PDF / PPTX 的原檔、轉出的 PDF、每頁截圖（證據截圖用）。 */
   docsDir: env("DOCS_DIR", "data/docs"),
+  /** PDF 版面分析：auto = 有裝 Docling 就用它抽表格，沒裝用 pdf.js；docling = 一定要用；pdfjs = 不用。 */
+  documentParser: env("DOCUMENT_PARSER", "auto") as "auto" | "docling" | "pdfjs",
+  /** Docling 環境的 Python（scripts/docling/convert.py）。 */
+  doclingPython: env("DOCLING_PYTHON", process.platform === "win32" ? ".cache/docling-venv/Scripts/python.exe" : ".cache/docling-venv/bin/python"),
+  /** 個資：redact = 匯入和回答時遮蔽（預設）；off = 不處理。 */
+  piiMode: env("PII_MODE", "redact") as "redact" | "off",
+  /** 組織自己的個資格式，「名稱=正規表示式」用分號隔開，例如 學號=[A-Z]\d{7}。 */
+  piiPatterns: process.env.PII_PATTERNS ?? "",
+  /** 對話紀錄保留幾天（以對話最後更新時間算），到期自動刪除；0 = 不刪。 */
+  retentionDays: num("RETENTION_DAYS", 180),
+  /** 稽核紀錄保留幾天；0 = 不刪。稽核紀錄不會因為使用者刪對話而消失。 */
+  auditRetentionDays: num("AUDIT_RETENTION_DAYS", 365),
+  /** 資料夾連接器只能讀這些路徑底下（逗號分隔）。 */
+  connectorRoots: env("CONNECTOR_ROOTS", "sources").split(",").map((s) => s.trim()).filter(Boolean),
+  /** server 每幾分鐘自動同步一次所有連接器；0 = 不自動同步（管理頁可以手動按）。 */
+  syncIntervalMin: num("SYNC_INTERVAL_MIN", 30),
+  /** 管理頁：文件超過幾天沒更新就列為「過期」。 */
+  staleDays: num("STALE_DAYS", 180),
   /** GraphRAG 的知識圖譜（npm run graph 產生）；檔案不存在時圖譜檢索回傳空結果。 */
   graphPath: env("GRAPH_PATH", "data/graph.json"),
   /** MCP retrieval server：設了就走 Streamable HTTP（docker compose），沒設就用 stdio 子程序。 */

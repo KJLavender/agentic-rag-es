@@ -14,6 +14,11 @@ import { runPipeline, type Trace } from "../agent/pipeline.js";
 import { RetrievalClient, type Passage } from "../agent/retrieval-client.js";
 import { MODES } from "../retrieval/search.js";
 import type { ConversationView, RagUIMessage, SettingsView, UserView } from "../shared/ui.js";
+import { computeInsights, evalCandidates, staleDocs, type AnswerRow } from "./insights.js";
+import { addSource, listSources, runSync } from "../connectors/run.js";
+import { removeDocument } from "../ingest/ingest.js";
+import { redact } from "../governance/pii.js";
+import { audit, deleteUserData, purgeExpired, queryAudit, toCsv } from "./governance.js";
 
 const db = openDb();
 const retrieval = new RetrievalClient();
@@ -29,9 +34,14 @@ retrieval.onAudit((line) => {
   console.error(`[mcp] ${line}`);
 });
 
-// 只有一張 GPU：同一時間只跑一個問題，其他排隊
+// 只有一張 GPU：同一時間只跑一個問題（或一次連接器同步），其他排隊
 let queue: Promise<unknown> = Promise.resolve();
 let waiting = 0;
+function enqueue<T>(f: () => Promise<T>): Promise<T> {
+  const run = queue.then(f);
+  queue = run.catch(() => {});
+  return run;
+}
 
 // 上傳 PDF / PPTX 是 base64，25MB 的檔案約 34MB
 const app = Fastify({ logger: { level: "info" }, bodyLimit: 40_000_000 });
@@ -55,6 +65,7 @@ app.post<{ Body: { userId: string } }>("/api/login", async (req, reply) => {
   const u = db.select().from(schema.users).where(eq(schema.users.id, String(req.body?.userId))).get();
   if (!u) return reply.code(404).send({ error: "沒有這個使用者" });
   reply.header("set-cookie", `uid=${u.id}; Path=/; HttpOnly; SameSite=Lax; Max-Age=31536000`);
+  audit(db, { userId: u.id, action: "login" });
   return { ok: true };
 });
 
@@ -162,7 +173,8 @@ app.post<{ Body: { conversationId?: string; text: string } }>("/api/chat", async
     .limit(6)
     .all()
     .reverse();
-  db.insert(schema.messages).values({ conversationId, role: "user", content: text, createdAt: now }).run();
+  // 紀錄裡的問題先遮蔽個資（送進 pipeline 的還是原文，檢索才查得到）
+  db.insert(schema.messages).values({ conversationId, role: "user", content: redact(text).text, createdAt: now }).run();
   const settings = getSettings(user.id);
   const abort = new AbortController();
   reply.raw.on("close", () => abort.abort());
@@ -205,7 +217,7 @@ app.post<{ Body: { conversationId?: string; text: string } }>("/api/chat", async
           .returning({ id: schema.messages.id })
           .get();
         for (const a of auditBuffer ?? []) {
-          db.insert(schema.toolAudit).values({ messageId: saved.id, tool: String(a.tool), args: a.args, groups: a.groups, resultIds: a.result_ids, at: String(a.at) }).run();
+          audit(db, { at: String(a.at), userId: user.id, action: "tool", messageId: saved.id, detail: { tool: a.tool, args: a.args, groups: a.groups, result_ids: a.result_ids } });
         }
         auditBuffer = null;
         db.update(schema.conversations).set({ updatedAt: new Date() }).where(eq(schema.conversations.id, conversationId!)).run();
@@ -234,15 +246,107 @@ function requireAdmin(req: FastifyRequest, reply: FastifyReply): UserView | null
   return user;
 }
 
-app.get("/api/documents", async (req, reply) => {
-  if (!requireAdmin(req, reply)) return;
+interface DocRow {
+  docId: string;
+  chunks: number;
+  title: string;
+  acl: string[];
+  source: string;
+  kind?: string;
+  owner?: string;
+  updatedAt?: string;
+  ingestedAt: string;
+  sourceId?: string;
+  pii: string[];
+}
+
+/** 每份文件一列：片段數、權限、負責人、更新日期、從哪個連接器來、遮蔽了哪些個資。 */
+async function listDocuments(): Promise<DocRow[]> {
   const res = await esClient("ingest").search({
     index: config.esIndex,
     size: 0,
-    aggs: { docs: { terms: { field: "doc_id", size: 500 }, aggs: { top: { top_hits: { size: 1, _source: ["title", "acl", "source"] } } } } },
+    aggs: {
+      docs: {
+        terms: { field: "doc_id", size: 1000 },
+        aggs: {
+          top: { top_hits: { size: 1, _source: ["title", "acl", "source", "kind", "owner", "updated_at", "source_id"] } },
+          ingested: { max: { field: "ingested_at" } },
+          pii: { terms: { field: "pii", size: 20 } },
+        },
+      },
+    },
   });
-  const buckets = (res.aggregations?.docs as { buckets: { key: string; doc_count: number; top: { hits: { hits: { _source: { title: string; acl: string[]; source: string } }[] } } }[] }).buckets;
-  return buckets.map((b) => ({ docId: b.key, chunks: b.doc_count, ...b.top.hits.hits[0]._source }));
+  type Bucket = {
+    key: string;
+    doc_count: number;
+    top: { hits: { hits: { _source: { title: string; acl: string[]; source: string; kind?: string; owner?: string; updated_at?: string; source_id?: string } }[] } };
+    ingested: { value_as_string?: string };
+    pii: { buckets: { key: string }[] };
+  };
+  return (res.aggregations?.docs as { buckets: Bucket[] }).buckets.map((b) => {
+    const s = b.top.hits.hits[0]._source;
+    return {
+      docId: b.key,
+      chunks: b.doc_count,
+      title: s.title,
+      acl: s.acl,
+      source: s.source,
+      kind: s.kind,
+      owner: s.owner,
+      updatedAt: s.updated_at?.slice(0, 10),
+      ingestedAt: b.ingested.value_as_string ?? new Date(0).toISOString(),
+      sourceId: s.source_id,
+      pii: b.pii.buckets.map((p) => p.key),
+    };
+  });
+}
+
+app.get("/api/documents", async (req, reply) => {
+  if (!requireAdmin(req, reply)) return;
+  const docs = await listDocuments();
+  const stale = new Set(staleDocs(docs, config.staleDays).map((d) => d.docId));
+  return docs.map((d) => ({ ...d, stale: stale.has(d.docId) }));
+});
+
+// ── 使用狀況（管理頁）：缺口、回饋、文件使用、過期文件 ──
+function answerRows(days: number): AnswerRow[] {
+  const since = Date.now() - days * 86_400_000;
+  const rows = db.all<Record<string, unknown>>(sql`
+    SELECT m.id AS messageId, c.user_id AS userId, m.content AS answer, m.created_at AS createdAt, m.latency_ms AS latencyMs,
+           m.verify_status AS verifyStatus, m.trace AS trace, m.sources AS sources, f.rating AS rating, f.comment AS comment,
+           (SELECT u.content FROM messages u WHERE u.conversation_id = m.conversation_id AND u.role = 'user' AND u.id < m.id ORDER BY u.id DESC LIMIT 1) AS question
+    FROM messages m
+    JOIN conversations c ON c.id = m.conversation_id
+    LEFT JOIN feedback f ON f.message_id = m.id
+    WHERE m.role = 'assistant' AND m.created_at >= ${since}
+    ORDER BY m.id`);
+  const json = (v: unknown) => (typeof v === "string" ? JSON.parse(v) : null);
+  return rows.map((r) => ({
+    messageId: Number(r.messageId),
+    userId: String(r.userId),
+    question: String(r.question ?? ""),
+    answer: String(r.answer),
+    createdAt: Number(r.createdAt),
+    latencyMs: r.latencyMs === null ? null : Number(r.latencyMs),
+    verifyStatus: (r.verifyStatus as string | null) ?? null,
+    trace: json(r.trace),
+    sources: json(r.sources),
+    rating: r.rating === null ? null : Number(r.rating),
+    comment: (r.comment as string | null) ?? null,
+  }));
+}
+
+app.get<{ Querystring: { days?: string } }>("/api/admin/insights", async (req, reply) => {
+  if (!requireAdmin(req, reply)) return;
+  const days = Math.min(Math.max(Number(req.query.days ?? 30) || 30, 1), 3650);
+  const docs = await listDocuments();
+  return { ...computeInsights(answerRows(days), days), stale: staleDocs(docs, config.staleDays), staleDays: config.staleDays };
+});
+
+app.get("/api/admin/eval-candidates", async (req, reply) => {
+  if (!requireAdmin(req, reply)) return;
+  const body = JSON.stringify({ questions: evalCandidates(answerRows(3650)) }, null, 2);
+  return reply.header("content-disposition", "attachment; filename=eval-candidates.json").type("application/json").send(body);
 });
 
 app.post<{ Body: { filename: string; content?: string; data?: string; acl?: string[] } }>("/api/documents", async (req, reply) => {
@@ -258,11 +362,99 @@ app.post<{ Body: { filename: string; content?: string; data?: string; acl?: stri
     const content = String(req.body?.content ?? "");
     if (!content.trim() || content.length > 500_000) return reply.code(400).send({ error: "內容是空的或超過 500KB" });
     // 上傳檔案裡的 frontmatter acl 不採信，一律用表單選的
-    return ingestDocument(content, filename, acl);
+    const r = await ingestDocument(content, filename, acl);
+    audit(db, { userId: user.id, action: "document.upload", detail: { filename, acl, docId: r.docId, pii: r.pii } });
+    return r;
   }
   const data = Buffer.from(String(req.body?.data ?? ""), "base64");
   if (!data.length || data.length > 25_000_000) return reply.code(400).send({ error: "檔案是空的或超過 25MB" });
-  return ingestFile(data, filename, { acl, source: filename });
+  const r = await ingestFile(data, filename, { acl, source: filename });
+  audit(db, { userId: user.id, action: "document.upload", detail: { filename, acl, docId: r.docId, pii: r.pii } });
+  return r;
+});
+
+// ── 連接器（資料來源）──
+app.get("/api/admin/sources", async (req, reply) => {
+  if (!requireAdmin(req, reply)) return;
+  return listSources(db);
+});
+
+app.post<{ Body: { id: string; name?: string; root: string } }>("/api/admin/sources", async (req, reply) => {
+  const user = requireAdmin(req, reply);
+  if (!user) return;
+  try {
+    const id = String(req.body?.id ?? "").trim();
+    addSource(db, { id, type: "folder", name: String(req.body?.name || id), root: String(req.body?.root ?? ""), enabled: true });
+    audit(db, { userId: user.id, action: "source.add", detail: { id, root: req.body?.root } });
+  } catch (e) {
+    return reply.code(400).send({ error: (e as Error).message });
+  }
+  return listSources(db);
+});
+
+app.post<{ Params: { id: string } }>("/api/admin/sources/:id/sync", async (req, reply) => {
+  const user = requireAdmin(req, reply);
+  if (!user) return;
+  if (!listSources(db).some((s) => s.id === req.params.id)) return reply.code(404).send({ error: "找不到來源" });
+  const [result] = await enqueue(() => runSync(db, req.params.id, (m) => req.log.info(m)));
+  audit(db, { userId: user.id, action: "source.sync", detail: result });
+  return result;
+});
+
+app.patch<{ Params: { id: string }; Body: { enabled: boolean } }>("/api/admin/sources/:id", async (req, reply) => {
+  if (!requireAdmin(req, reply)) return;
+  db.update(schema.sources).set({ enabled: Boolean(req.body?.enabled) }).where(eq(schema.sources.id, req.params.id)).run();
+  return listSources(db);
+});
+
+/** 移除來源：連同從它同步進來的文件一起刪掉。 */
+app.delete<{ Params: { id: string } }>("/api/admin/sources/:id", async (req, reply) => {
+  const user = requireAdmin(req, reply);
+  if (!user) return;
+  const items = db.select().from(schema.sourceItems).where(eq(schema.sourceItems.sourceId, req.params.id)).all();
+  await enqueue(async () => {
+    for (const it of items) await removeDocument(it.docId);
+  });
+  db.delete(schema.sources).where(eq(schema.sources.id, req.params.id)).run();
+  audit(db, { userId: user.id, action: "source.remove", detail: { id: req.params.id, documents: items.map((i) => i.docId) } });
+  return listSources(db);
+});
+
+if (config.syncIntervalMin > 0) {
+  setInterval(() => {
+    if (!listSources(db).some((s) => s.enabled)) return;
+    enqueue(() => runSync(db, undefined, (m) => app.log.info(m)))
+      .then((rs) => rs.forEach((r) => audit(db, { userId: "system", action: "source.sync", detail: r })))
+      .catch((e) => app.log.error(e));
+  }, config.syncIntervalMin * 60_000).unref();
+}
+
+// ── 治理：保存期限、稽核匯出、刪除使用者資料 ──
+function purge() {
+  const r = purgeExpired(db, config.retentionDays, config.auditRetentionDays);
+  if (r.conversations || r.audit) audit(db, { userId: "system", action: "retention.purge", detail: { ...r, retentionDays: config.retentionDays, auditRetentionDays: config.auditRetentionDays } });
+}
+purge();
+setInterval(purge, 86_400_000).unref();
+
+app.get<{ Querystring: { from?: string; to?: string; user?: string; action?: string; format?: string } }>("/api/admin/audit", async (req, reply) => {
+  const user = requireAdmin(req, reply);
+  if (!user) return;
+  const { from, to, action } = req.query;
+  const rows = queryAudit(db, { from, to: to ? `${to}~` : undefined, userId: req.query.user || undefined, action: action || undefined });
+  // 匯出這件事本身也要留紀錄
+  audit(db, { userId: user.id, action: "audit.export", detail: { ...req.query, rows: rows.length } });
+  if (req.query.format === "csv") return reply.header("content-disposition", "attachment; filename=audit.csv").type("text/csv; charset=utf-8").send(toCsv(rows));
+  if (req.query.format === "json") return reply.header("content-disposition", "attachment; filename=audit.json").type("application/json").send(JSON.stringify(rows, null, 1));
+  return rows.slice(0, 200);
+});
+
+app.delete<{ Params: { id: string } }>("/api/admin/users/:id/data", async (req, reply) => {
+  const user = requireAdmin(req, reply);
+  if (!user) return;
+  const r = deleteUserData(db, req.params.id);
+  audit(db, { userId: user.id, action: "user.delete_data", detail: { target: req.params.id, ...r } });
+  return r;
 });
 
 // ── 證據截圖與原始檔：先透過 MCP 確認這個使用者查得到這份文件，再給檔案 ──
@@ -291,10 +483,14 @@ app.get<{ Params: { docId: string }; Querystring: { original?: string } }>("/api
   const { docId } = req.params;
   if (!DOC_ID.test(docId) || !(await canRead(currentUser(req), docId))) return reply.code(404).send({ error: "找不到" });
   const dir = join(config.docsDir, docId);
+  // 有個資的文件：截圖已經塗黑，但原檔和轉出的 PDF 沒有遮，只給 admin
+  const metaFile = join(dir, "meta.json");
+  const meta: { fileType?: string; fileName?: string; pii?: string[] } = existsSync(metaFile) ? JSON.parse(readFileSync(metaFile, "utf8")) : {};
+  const user = currentUser(req);
+  if (meta.pii?.length && !user.groups.includes("admin")) return reply.code(403).send({ error: `這份文件含個資（${meta.pii.join("、")}），原始檔只有管理者能開` });
+  audit(db, { userId: user.id, action: "document.download", detail: { docId, original: Boolean(req.query.original) } });
   // 預設給 PDF（PPTX 也轉好了），瀏覽器可以用 #page=N 直接跳到那一頁；?original=1 下載原檔
   if (req.query.original) {
-    const metaFile = join(dir, "meta.json");
-    const meta: { fileType?: string; fileName?: string } = existsSync(metaFile) ? JSON.parse(readFileSync(metaFile, "utf8")) : {};
     const file = join(dir, `original.${meta.fileType ?? "pdf"}`);
     if (!existsSync(file)) return reply.code(404).send({ error: "找不到" });
     return reply.header("content-disposition", `attachment; filename*=UTF-8''${encodeURIComponent(meta.fileName ?? `${docId}.${meta.fileType}`)}`).send(createReadStream(file));

@@ -157,3 +157,21 @@ label.check.inline { display: inline-flex; margin-right: 8px; }
 .shot .hl.on { border: 2px solid #e5484d; background: rgba(255, 214, 10, 0.25); }
 .lightbox { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.6); display: flex; align-items: center; justify-content: center; z-index: 50; }
 .shot.big { width: min(92vw, 1000px); max-height: 92vh; overflow-y: auto; cursor: zoom-out; background: #fff; }
+
+.tabs { display: flex; gap: 6px; margin-bottom: 16px; border-bottom: 1px solid var(--line); }
+.tabs button { border: none; border-bottom: 2px solid transparent; border-radius: 0; background: none; padding: 8px 12px; }
+.tabs button.on { border-bottom-color: var(--accent); color: var(--accent); font-weight: 600; }
+.insights section { margin-top: 24px; }
+.insights h3 { margin: 0 0 6px; font-size: 15px; }
+.insights .row { display: flex; gap: 16px; align-items: center; font-size: 13px; }
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-top: 16px; }
+.stats div { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px; display: flex; flex-direction: column; gap: 4px; }
+.stats b { font-size: 22px; }
+.stats span { color: var(--muted); font-size: 12px; }
+.bars { display: flex; gap: 4px; align-items: flex-end; height: 120px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 10px 4px; overflow-x: auto; }
+.bar { display: flex; flex-direction: column; align-items: center; justify-content: flex-end; height: 100%; min-width: 26px; }
+.bar span { display: block; width: 14px; background: var(--accent); border-radius: 3px 3px 0 0; min-height: 2px; }
+.bar small { color: var(--muted); font-size: 10px; margin-top: 2px; }
+.actions { white-space: nowrap; }
+.actions button { margin-right: 4px; }
+.upload input:not([type]) { padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; }

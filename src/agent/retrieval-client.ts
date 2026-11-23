@@ -19,6 +19,8 @@ export interface Passage {
   page?: number;
   /** image：看圖模型描述的頁面圖片內容；wiki：模型整理的整份文件摘要頁。 */
   kind?: "image" | "wiki";
+  /** 文件最後更新日期（YYYY-MM-DD）。 */
+  updated?: string;
   /** 片段每一行的文字和位置（0～1），證據截圖框線用。 */
   lines?: { t: string; b: [number, number, number, number] }[];
   content: string;
@@ -49,6 +51,7 @@ export class RetrievalClient {
         ES_URL: config.esUrl,
         ES_INDEX: config.esIndex,
         ES_SEARCH_API_KEY: config.esSearchApiKey,
+        ...(config.esCaCert ? { ES_CA_CERT: config.esCaCert } : {}),
         OLLAMA_URL: config.ollamaUrl,
         EMBED_MODEL: config.embedModel,
         EMBED_DIMS: String(config.embedDims),

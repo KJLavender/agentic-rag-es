@@ -35,7 +35,7 @@ const settings: Partial<Settings> = {
   graph: args.includes("--graph"),
   wiki: args.includes("--wiki"),
 };
-const judgeModel = opt("judge") ?? "qwen3.5:9b";
+const judgeModel = opt("judge") ?? "claude";
 const limit = Number(opt("limit") ?? Infinity);
 const label = `${settings.decision ? "決策層" : "無決策層"}｜${settings.mode}${settings.rerank ? "+rerank" : ""}${settings.graph ? "+graph" : ""}${settings.wiki ? "+wiki" : ""}｜index ${config.esIndex}`;
 

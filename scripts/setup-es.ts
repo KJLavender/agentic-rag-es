@@ -9,11 +9,11 @@
 import { Client } from "@elastic/elasticsearch";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { config } from "../src/config.js";
-import { indexDefinition } from "../src/es/index.js";
+import { esConnection, indexDefinition } from "../src/es/index.js";
 
 const password = process.env.ELASTIC_PASSWORD;
 if (!password) throw new Error("需要 .env 裡的 ELASTIC_PASSWORD");
-const es = new Client({ node: config.esUrl, auth: { username: "elastic", password } });
+const es = new Client({ ...esConnection(), auth: { username: "elastic", password } });
 const recreate = process.argv.includes("--recreate");
 
 if (recreate && (await es.indices.exists({ index: config.esIndex }))) {

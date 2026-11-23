@@ -5,6 +5,7 @@ import { generate } from "./generate.js";
 import { grade, type Grade } from "./grade.js";
 import type { Passage, RetrievalClient } from "./retrieval-client.js";
 import { citedIds, NO_DATA, verifyCitations, type Verification } from "./verify.js";
+import { redact } from "../governance/pii.js";
 
 export interface Settings {
   /** auto = 用決策層建議的模式。 */
@@ -215,6 +216,12 @@ export async function runPipeline(
   gen.toolPassages.push(...wikiSources);
   const known = new Set([...context, ...gen.toolPassages].map((p) => p.id));
   const v = verifyCitations(gen.answer, known);
+  // 個資：片段在匯入時已經遮過，這裡防的是模型自己寫出來的（例如從圖片描述或對話上文）
+  const pii = redact(v.answer);
+  if (Object.keys(pii.found).length) {
+    v.answer = pii.text;
+    v.notes.push(`回答裡的個資已遮蔽：${Object.keys(pii.found).join("、")}`);
+  }
   trace.verify = v;
   emit({ type: "verify", data: v });
   const sources = [...context, ...gen.toolPassages.filter((p) => !context.some((c) => c.id === p.id))].filter((p) => v.cited.includes(p.id));

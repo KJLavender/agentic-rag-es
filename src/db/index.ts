@@ -1,4 +1,5 @@
-import Database from "better-sqlite3";
+// better-sqlite3 的加密版（API 一樣）：設了 DB_KEY 就整個檔案加密，沒有金鑰打不開
+import Database from "better-sqlite3-multiple-ciphers";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
@@ -49,6 +50,37 @@ CREATE TABLE IF NOT EXISTS tool_audit (
   result_ids TEXT,
   at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS audit_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  at TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  action TEXT NOT NULL,
+  detail TEXT,
+  message_id INTEGER
+);
+CREATE INDEX IF NOT EXISTS audit_log_at ON audit_log(at);
+CREATE INDEX IF NOT EXISTS audit_log_user ON audit_log(user_id, at);
+CREATE TABLE IF NOT EXISTS sources (
+  id TEXT PRIMARY KEY,
+  type TEXT NOT NULL,
+  name TEXT NOT NULL,
+  root TEXT NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  last_sync_at TEXT,
+  last_result TEXT
+);
+CREATE TABLE IF NOT EXISTS source_items (
+  source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+  external_id TEXT NOT NULL,
+  doc_id TEXT NOT NULL,
+  version TEXT NOT NULL,
+  acl TEXT NOT NULL,
+  owner TEXT,
+  modified_at TEXT NOT NULL,
+  synced_at TEXT NOT NULL,
+  error TEXT,
+  PRIMARY KEY (source_id, external_id)
+);
 `;
 
 /** 示範用的使用者：沒有真的登入，見 README「限制」。 */
@@ -61,6 +93,7 @@ const SEED_USERS = [
 export function openDb(path = config.dbPath) {
   if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
   const sqlite = new Database(path);
+  if (config.dbKey && path !== ":memory:") sqlite.pragma(`key='${config.dbKey.replace(/'/g, "''")}'`);
   sqlite.pragma("journal_mode = WAL");
   sqlite.pragma("foreign_keys = ON");
   sqlite.exec(DDL);

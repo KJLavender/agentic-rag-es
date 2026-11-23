@@ -42,6 +42,7 @@ const view = (h: Hit, layout: boolean) => ({
   ...(h.file_type ? { file_type: h.file_type } : {}),
   ...(h.page ? { page: h.page } : {}),
   ...(h.kind === "image" || h.kind === "wiki" ? { kind: h.kind } : {}),
+  ...(h.updated_at ? { updated: h.updated_at.slice(0, 10) } : {}),
   ...(layout && h.layout ? { lines: h.layout.lines } : {}),
   content: h.content,
 });

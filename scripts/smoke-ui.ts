@@ -37,9 +37,18 @@ await waitAnswer(3);
 await shot("5-out-of-scope");
 
 await page.selectOption(".panel select >> nth=0", "admin");
-await page.getByRole("button", { name: "管理文件" }).click();
+await page.getByRole("button", { name: "管理" }).click();
+await page.locator(".stats").waitFor();
+await shot("6-insights");
+await page.locator(".tabs button", { hasText: "文件" }).click();
 await page.locator(".docs table tbody tr").first().waitFor();
-await shot("6-documents");
+await shot("7-documents");
+await page.locator(".tabs button", { hasText: "資料來源" }).click();
+await page.locator(".docs table").first().waitFor();
+await shot("8-sources");
+await page.locator(".tabs button", { hasText: "稽核" }).click();
+await page.locator(".docs table tbody tr").first().waitFor();
+await shot("9-audit");
 
 const verify = await page.locator(".badge").allInnerTexts();
 console.log("查核標籤：", verify);

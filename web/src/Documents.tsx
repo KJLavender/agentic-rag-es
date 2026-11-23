@@ -43,8 +43,7 @@ export function Documents({ user }: { user: UserView }) {
   };
 
   return (
-    <div className="docs">
-      <h2>文件</h2>
+    <div>
       <div className="upload">
         <input type="file" accept=".md,.txt,.pdf,.pptx,.docx" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
         <span>誰看得到：</span>
@@ -63,6 +62,9 @@ export function Documents({ user }: { user: UserView }) {
             <th>文件</th>
             <th>片段</th>
             <th>權限</th>
+            <th>負責人</th>
+            <th>更新</th>
+            <th>來源</th>
           </tr>
         </thead>
         <tbody>
@@ -74,6 +76,15 @@ export function Documents({ user }: { user: UserView }) {
               </td>
               <td>{d.chunks}</td>
               <td>{d.acl.join(", ")}</td>
+              <td>{d.owner ?? <span className="muted">—</span>}</td>
+              <td className={d.stale ? "warn-text" : ""} title={d.stale ? "超過設定天數沒更新" : ""}>
+                {d.updatedAt ?? <span className="muted">{d.ingestedAt.slice(0, 10)}（匯入）</span>}
+                {d.stale && " · 過期"}
+              </td>
+              <td className="small">
+                {d.kind === "wiki" ? "Wiki（模型整理）" : d.sourceId ? `連接器 ${d.sourceId}` : "手動匯入"}
+                {d.pii.length > 0 && <div className="muted">已遮蔽個資：{d.pii.join("、")}</div>}
+              </td>
             </tr>
           ))}
         </tbody>

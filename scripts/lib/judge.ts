@@ -1,7 +1,11 @@
 /**
- * LLM 評審（eval:e2e 和 rejudge 共用）：用比生成模型大一號的模型，對照回答引用的片段打分。
+ * LLM 評審（eval:e2e 和 rejudge 共用）：對照回答引用的片段打分。
+ *
+ * 預設用本機 Claude Code CLI（--judge claude）：生成換成 9B 之後，本機已經沒有更大的模型可以當評審，
+ * 也不該讓模型評自己。證據在 corpus-local/ 的題目（真實文件）不送出本機，改用本機評審（LOCAL_JUDGE，預設 qwen3.5:9b）。
  */
 import { llmJson } from "../../src/agent/llm.js";
+import { claudeJson, localOnlyDocs, retry } from "./claude-cli.js";
 
 export interface Judgement {
   covered: boolean[];
@@ -33,14 +37,29 @@ const JUDGE_SCHEMA = {
  */
 export const REF_CHARS = 16000;
 
+const localDocs = localOnlyDocs();
+export const LOCAL_JUDGE = process.env.LOCAL_JUDGE ?? "qwen3.5:9b";
+
+/** 這一題實際會用哪個評審：證據或引用的片段有 corpus-local 的文件，就不送 Claude。 */
+export function judgeFor(model: string, q: { evidence: { doc: string }[] }, sources: { id: string }[]): string {
+  if (model !== "claude") return model;
+  const docs = [...q.evidence.map((e) => e.doc), ...sources.map((s) => s.id.split("#")[0])];
+  return docs.some((d) => localDocs.has(d)) ? LOCAL_JUDGE : "claude";
+}
+
 export async function judgeAnswer(
-  q: { question: string; points: string[] },
+  q: { question: string; points: string[]; evidence: { doc: string }[] },
   answer: string,
   sources: { id: string; content: string }[],
-  model: string,
-): Promise<Judgement> {
+  requested: string,
+): Promise<Judgement & { judge: string }> {
+  const model = judgeFor(requested, q, sources);
   const refs = sources.map((s) => `[${s.id}] ${s.content}`).join("\n\n").slice(0, REF_CHARS) || "（沒有）";
   const user = `問題：${q.question}\n\n必要重點：\n${q.points.map((p, i) => `${i + 1}. ${p}`).join("\n")}\n\n參考片段：\n${refs}\n\n回答：\n${answer}`;
+  if (model === "claude") {
+    const j = await retry(() => claudeJson<Judgement>(JUDGE_SYSTEM, user, JUDGE_SCHEMA));
+    return { ...j, covered: q.points.map((_, i) => Boolean(j.covered?.[i])), judge: model };
+  }
   // 評審偶爾把 note 寫太長，JSON 被截斷：重試，最後一次要它把 note 寫短
   let j: Judgement | undefined;
   for (let i = 0; !j; i++) {
@@ -53,5 +72,5 @@ export async function judgeAnswer(
     }
   }
   j.covered = q.points.map((_, i) => Boolean(j.covered?.[i]));
-  return j;
+  return { ...j, judge: model };
 }

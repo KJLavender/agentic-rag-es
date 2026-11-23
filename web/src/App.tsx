@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ConversationView, RagUIMessage, SettingsView, UserView } from "../../src/shared/ui";
 import { api } from "./api";
 import { AssistantMessage } from "./Message";
-import { Documents } from "./Documents";
+import { Admin } from "./Admin";
 
 const MODES: { value: SettingsView["mode"]; label: string }[] = [
   { value: "auto", label: "自動（決策層選）" },
@@ -147,14 +147,14 @@ export function App() {
             顯示過程（決策、每輪檢索、工具）
           </label>
           {user?.groups.includes("admin") && (
-            <button onClick={() => setShowDocs(!showDocs)}>{showDocs ? "回到對話" : "管理文件"}</button>
+            <button onClick={() => setShowDocs(!showDocs)}>{showDocs ? "回到對話" : "管理"}</button>
           )}
         </div>
       </aside>
 
       <main className="main">
         {showDocs && user ? (
-          <Documents user={user} />
+          <Admin user={user} />
         ) : (
           <>
             <div className="messages">

@@ -6,6 +6,9 @@ export interface ParsedDoc {
   source: string;
   acl: string[];
   body: string;
+  /** frontmatter 的 updated 或 date（YYYY-MM-DD）。 */
+  updatedAt?: string;
+  owner?: string;
 }
 
 export interface Chunk {
@@ -24,7 +27,13 @@ export function docIdFrom(fileName: string): string {
   return /^[\x20-\x7e]*$/.test(base) && slug ? slug : `${slug || "doc"}-${hash(base).slice(0, 6)}`;
 }
 
-/** 讀 frontmatter（title / source / acl）。 */
+/** 2026-07-01、2026/7/1 → 2026-07-01；認不得就 undefined。 */
+export function isoDate(s: string | undefined): string | undefined {
+  const m = s?.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/);
+  return m ? `${m[1]}-${m[2].padStart(2, "0")}-${m[3].padStart(2, "0")}` : undefined;
+}
+
+/** 讀 frontmatter（title / source / acl / updated / owner）。 */
 export function parseDocument(raw: string, fileName: string): ParsedDoc {
   const text = raw.replace(/^﻿/, "").replace(/\r\n/g, "\n");
   const meta: Record<string, string> = {};
@@ -47,6 +56,8 @@ export function parseDocument(raw: string, fileName: string): ParsedDoc {
     // 沒標 acl 就當成私有（只有 admin 群組看得到），寧可查不到也不要外洩
     acl: (meta.acl || "admin").split(",").map((s) => s.trim()).filter(Boolean),
     body,
+    ...(isoDate(meta.updated || meta.date) ? { updatedAt: isoDate(meta.updated || meta.date) } : {}),
+    ...(meta.owner ? { owner: meta.owner } : {}),
   };
 }
 

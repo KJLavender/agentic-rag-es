@@ -5,7 +5,7 @@
  *   npx tsx scripts/rejudge.ts results/e2e-a.json results/e2e-b.json [--judge qwen3.5:9b]
  *
  * 參考片段：結果檔有 sources 就用它；舊結果檔沒有，就用 trace 裡引用查核通過的 id（沒引用時用整個 context），
- * 從結果檔對應的 index 撈回內容。輸出 <原檔名>.rejudged.json，並印出每個檔案的答對率。
+ * 從結果檔對應的 index 撈回內容。輸出 <原檔名>.rejudged-<評審>.json，並印出每個檔案的答對率。
  */
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { config } from "../src/config.js";
@@ -15,7 +15,7 @@ import { judgeAnswer, type Judgement } from "./lib/judge.js";
 
 const args = process.argv.slice(2);
 const ji = args.indexOf("--judge");
-const judgeModel = ji >= 0 ? args.splice(ji, 2)[1] : "qwen3.5:9b";
+const judgeModel = ji >= 0 ? args.splice(ji, 2)[1] : "claude";
 const es = esClient("search");
 
 interface Saved {
@@ -28,7 +28,8 @@ interface Saved {
 }
 
 for (const file of args) {
-  if (existsSync(file.replace(/\.json$/, ".rejudged.json"))) {
+  const out = file.replace(/\.json$/, `.rejudged-${judgeModel.replace(/[^\w.-]/g, "_")}.json`);
+  if (existsSync(out)) {
     console.log(`${file}｜已經重評過，跳過`);
     continue;
   }
@@ -52,7 +53,7 @@ for (const file of args) {
     unsupported += Number(s.judge.unsupported);
     if (before !== s.judge.correct) process.stderr.write(`${s.id}：${before ? "對" : "錯"} → ${s.judge.correct ? "對" : "錯"}\n`);
   }
-  writeFileSync(file.replace(/\.json$/, ".rejudged.json"), JSON.stringify(res, null, 1));
+  writeFileSync(out, JSON.stringify(res, null, 1));
   const n = res.questions.length;
   console.log(`${file}｜答對 ${correct}/${n}（${((correct / n) * 100).toFixed(0)}%）｜無據 ${unsupported}/${n}`);
 }

@@ -24,6 +24,7 @@ export interface Hit {
   page?: number;
   layout?: ChunkDoc["layout"];
   kind?: ChunkDoc["kind"];
+  updated_at?: string;
 }
 
 export interface SearchParams {
@@ -36,7 +37,7 @@ export interface SearchParams {
   rerank?: boolean;
 }
 
-const SOURCE: (keyof ChunkDoc)[] = ["chunk_id", "doc_id", "title", "source", "heading_path", "content", "position", "file_type", "page", "layout", "kind"];
+const SOURCE: (keyof ChunkDoc)[] = ["chunk_id", "doc_id", "title", "source", "heading_path", "content", "position", "file_type", "page", "layout", "kind", "updated_at"];
 
 /** ACL 一律在查詢裡過濾；沒有群組就只有 public。 */
 export function aclFilter(groups: string[]): estypes.QueryDslQueryContainer {

@@ -1,5 +1,11 @@
-import { Client, type estypes } from "@elastic/elasticsearch";
+import { readFileSync } from "node:fs";
+import { Client, type ClientOptions, type estypes } from "@elastic/elasticsearch";
 import { config } from "../config.js";
+
+/** HTTPS：用 npm run es:certs 產生的 CA 驗證 ES 的憑證（不關掉驗證）。 */
+export function esConnection(): Pick<ClientOptions, "node" | "tls"> {
+  return { node: config.esUrl, ...(config.esUrl.startsWith("https:") && config.esCaCert ? { tls: { ca: readFileSync(config.esCaCert) } } : {}) };
+}
 
 export type EsRole = "ingest" | "search";
 
@@ -7,7 +13,7 @@ export type EsRole = "ingest" | "search";
 export function esClient(role: EsRole): Client {
   const apiKey = role === "ingest" ? config.esIngestApiKey : config.esSearchApiKey;
   if (!apiKey) throw new Error(`缺少 ES_${role.toUpperCase()}_API_KEY，請先執行 npm run es:setup`);
-  return new Client({ node: config.esUrl, auth: { apiKey } });
+  return new Client({ ...esConnection(), auth: { apiKey } });
 }
 
 export interface ChunkDoc {
@@ -30,6 +36,14 @@ export interface ChunkDoc {
   layout?: { lines: { t: string; b: [number, number, number, number] }[] };
   /** text：抽出來的文字；image：看圖模型描述的頁面圖片內容（src/ingest/vision.ts）；wiki：整份文件的摘要頁（scripts/build-wiki.ts）。沒寫的當 text。 */
   kind?: "text" | "image" | "wiki";
+  /** 文件最後更新日期（frontmatter updated / date、連接器回報的修改時間）。不同文件說法衝突時，生成端以新的為準。 */
+  updated_at?: string;
+  /** 文件負責人（frontmatter owner、來源系統的擁有者）：管理頁的「過期文件」清單會列出來。 */
+  owner?: string;
+  /** 從哪個連接器同步來的（src/connectors）；手動匯入的沒有。 */
+  source_id?: string;
+  /** 匯入時偵測並遮蔽的個資類型（src/governance/pii.ts）。 */
+  pii?: string[];
 }
 
 export function indexDefinition(dims: number): Omit<estypes.IndicesCreateRequest, "index"> {
@@ -65,6 +79,10 @@ export function indexDefinition(dims: number): Omit<estypes.IndicesCreateRequest
         page: { type: "integer" },
         layout: { type: "object", enabled: false },
         kind: { type: "keyword" },
+        updated_at: { type: "date" },
+        owner: { type: "keyword" },
+        source_id: { type: "keyword" },
+        pii: { type: "keyword" },
       },
     },
   };

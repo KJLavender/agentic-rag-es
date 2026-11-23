@@ -52,3 +52,27 @@ export const toolAudit = sqliteTable("tool_audit", {
   resultIds: text("result_ids", { mode: "json" }),
   at: text("at").notNull(),
 });
+
+/** 連接器設定（src/connectors）。 */
+export const sources = sqliteTable("sources", {
+  id: text("id").primaryKey(),
+  type: text("type", { enum: ["folder"] }).notNull(),
+  name: text("name").notNull(),
+  root: text("root").notNull(),
+  enabled: integer("enabled", { mode: "boolean" }).notNull().default(true),
+  lastSyncAt: text("last_sync_at"),
+  lastResult: text("last_result", { mode: "json" }),
+});
+
+/** 每份同步過的文件上次的版本和權限：下次同步跟它比，決定新增、更新、只改權限或刪除。 */
+export const sourceItems = sqliteTable("source_items", {
+  sourceId: text("source_id").notNull().references(() => sources.id, { onDelete: "cascade" }),
+  externalId: text("external_id").notNull(),
+  docId: text("doc_id").notNull(),
+  version: text("version").notNull(),
+  acl: text("acl", { mode: "json" }).$type<string[]>().notNull(),
+  owner: text("owner"),
+  modifiedAt: text("modified_at").notNull(),
+  syncedAt: text("synced_at").notNull(),
+  error: text("error"),
+});
