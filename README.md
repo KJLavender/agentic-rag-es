@@ -183,41 +183,51 @@ The better a model did on the generated questions, the worse it did on the quest
 
 <sub>The first row of the sweep was measured in Elasticsearch after re-indexing all 427 chunks with each model. The other rows were computed in Python on the same exported chunks (`scripts/finetune/export-eval.ts`), which reproduces the Elasticsearch number for plain bge-m3 (0.743).</sub>
 
-### Document summaries (LLM Wiki) and GraphRAG (only a small gain)
+### LLM Wiki and GraphRAG
 
-Plain chunk search has trouble with two kinds of questions. "Global" questions have answers spread over many documents ("which projects use qwen3.5:4b?"). "Multi-hop" questions need one fact to find the next ("the model japan-trip-bot uses by default: how did it score in AIOps' simulation?"). Two common fixes are an LLM Wiki, where a model writes a summary page for each document ahead of time and the pages are indexed next to the chunks, and GraphRAG, where entities and relations are extracted from every chunk into a knowledge graph that is followed at question time. I built a small version of each and measured them.
+Plain chunk search has trouble with two kinds of questions. "Global" questions have answers spread over many documents ("which projects use qwen3.5:4b?"). "Multi-hop" questions need one fact to find the next ("the model japan-trip-bot uses by default: how did it score in AIOps' simulation?"). Two common fixes are an LLM Wiki and GraphRAG, so I built both and measured them.
 
-- Wiki: `npm run wiki` writes one page per document. Each page has a short summary and up to 20 facts, and every fact cites the chunk it came from. Facts that cite a chunk outside that document are dropped. Pages are indexed as `kind: "wiki"` chunks, and the UI labels them as model-written summaries.
-- Graph: `npm run graph` extracts entities (projects, models, tools, numbers) and relations from each chunk into `data/graph.json`. For 427 chunks it found 1,257 entities and 1,398 relations, in about 25 minutes. At question time, the `graph_search` MCP tool finds the entities named in the question and follows their relations one step. It gives extra weight to an entity linked to two of them, which is the "bridge" in a multi-hop question. It then fetches those chunks from Elasticsearch with the same ACL filter. With `--graph`, these results are fused into the first retrieval round.
-- Both builders send public documents to the local Claude Code CLI (Sonnet). Documents in `corpus-local/` only go to local Ollama.
+GraphRAG: `npm run graph` extracts entities (projects, models, tools, numbers) and the relations between them from every chunk, and saves them to `data/graph.json`. For 427 chunks it found 1,257 entities and 1,398 relations, in about 25 minutes. At question time the `graph_search` MCP tool finds the entities named in the question and follows their relations one step. An entity linked to two of them gets extra weight, because it is usually the "bridge" in a multi-hop question. Those chunks are fetched from Elasticsearch with the usual ACL filter and fused into the first retrieval round.
 
-For this I wrote a new question set, `eval/golden-graph.json`: 6 global and 6 multi-hop questions, split 6 tune and 6 test. Each needs 2 to 4 evidence sentences from different places. The settings are the same as in the end-to-end table below (decision layer and rerank). I ran the baseline twice to see how much a rerun moves the numbers.
+LLM Wiki: `npm run wiki` has a model write wiki pages ahead of time and stores them next to the chunks (`kind: "wiki"`). There are three kinds of page:
 
-| 12 global / multi-hop questions | Baseline (run 1 / run 2) | + Wiki | + Graph | + Wiki + Graph |
+- One page per document: a summary and up to 20 facts.
+- One page per entity that appears in two or more documents (92 pages, using the entities from the graph). The qwen3.5:4b page, for example, lists all five projects that use it and how it scored in each.
+- One overview page with a short entry for every document and a list of cross-document comparisons, such as how many tests each project has.
+
+Every sentence on a page cites the chunk it came from, and the script drops facts whose cited chunk was not part of the input. Pages that mix public and team documents get a second version that only the team group can see. The public version is built from public documents only, so a wiki page never shows team content to someone without access. Wiki pages are kept out of normal search. Instead, `wiki_lookup` picks pages from the entities in the question: bridge entities first, then the named entities and their documents, plus the overview page when the question asks about "which / each / all". Up to three pages go straight into the context, ahead of the reranked chunks.
+
+Both builders send public documents to the local Claude Code CLI (Sonnet). Documents in `corpus-local/` only go to local Ollama, and they are left out of the entity and overview pages.
+
+My first wiki attempt only had the per-document pages, and they were indexed as normal chunks. That did nothing, because the summaries rarely beat the original chunks in reranking and so seldom reached the context. The version above is the second attempt.
+
+To test this I wrote `eval/golden-graph.json`: 6 global and 6 multi-hop questions, each needing 2 to 4 evidence sentences from different places. The settings are the same as in the end-to-end table below (decision layer and rerank). Baseline and full wiki were each run twice, to show how much a plain rerun changes the numbers.
+
+| 12 global / multi-hop questions | Baseline (2 runs) | Doc pages only | Graph | Full wiki (2 runs) |
 |---|---|---|---|---|
-| Answers correct, all 12 | 8 / 7 | 8 | 10 | 8 |
-| Answers correct, test half (6) | 4 / 4 | 5 | 6 | 5 |
-| Evidence sentences in the context | 64% / 64% | 64% | 58% | 64% |
-| Average time | 10.8 s / 9.2 s | 8.5 s | 9.2 s | 9.3 s |
+| Answers correct | 8 / 8 | 9 | 9 | 8 / 9 |
+| Evidence sentences in the context | 64% / 64% | 64% | 58% | 79% / 79% |
+| Questions with all evidence in the context | 33% / 33% | 33% | 17% | 58% / 58% |
+| Average time | 10.8 s / 9.2 s | 8.5 s | 9.2 s | 10.3 s / 10.7 s |
 
-I also checked the graph against the normal test set (24 questions and 7 traps), in the same session:
-
-| Normal test set | Baseline | + Graph |
-|---|---|---|
-| Answers correct (judge) | 75% | 75% |
-| Evidence sentences in the context | 92% | 85% |
-| Contains unsupported claims (lower is better) | 17% | 25% |
-| Citation check passed | 100% | 88% |
-| Traps passed, after manual review | 7/7 | 7/7 |
-| Average time | 7.3 s | 7.8 s |
+| Normal test set (24 questions + 7 traps) | Baseline (2 runs) | Graph | Full wiki (2 runs) |
+|---|---|---|---|
+| Answers correct (judge) | 79% / 88% | 75% | 92% / 83% |
+| Evidence sentences in the context | 92% / 83% | 85% | 96% / 96% |
+| Contains unsupported claims (lower is better) | 21% / 17% | 25% | 8% / 17% |
+| Citation check passed | 100% / 92% | 88% | 71% / 83% |
+| Traps passed, after manual review | 7/7 / 7/7 | 7/7 | 7/7 / 7/7 |
+| Average time | 7.3 s / 7.4 s | 7.8 s | 7.9 s / 8.0 s |
 
 What this shows:
 
-- Neither made answers faster. The graph lookup runs in memory and takes milliseconds. Most of the time differences between runs come from the decision step, which neither feature touches, so they are noise.
-- The wiki pages did not help. They were retrieved for 11 of the 12 questions but often did not make it into the final context. When they did, the 4B model was no better at combining sources. The remaining failures came from the model itself: one answer was only a citation id, and another was a block of Python code.
-- The graph helped on the test half of the new set (6/6, against 4/6 in both baseline runs). That is the clearest difference, but it is still only 2 questions. The evidence numbers did not rise there, so the gain came from which passages ended up together, not from finding new evidence. On normal questions it got in the way: graph passages pushed out the right passage (92% to 85%), and unsupported claims went up.
-- So both stay off by default. The graph is opt-in: the `graph_search` tool, `--graph` in `ask` and `eval:e2e`, and `graph` in the pipeline settings. A next step would be to call it only when a question names two or more entities, or when the decision step marks the question as cross-document.
-- The baseline scored 75% on the normal test set here, against 88% in the table below. One question is about 4 points, and runs on different days vary. Compare columns from the same table, not across tables.
+- The full wiki reliably gets more of the right information to the model. Evidence coverage rose on both sets and in both runs. On the new set, the share of questions with every evidence sentence in the context went from 33% to 58%. "How many tests does each project have?" was answered only with the wiki (both runs), because the overview page lists all three numbers.
+- Correct answers barely moved. Every difference is one or two questions, the same size as the gap between two baseline runs. The two multi-hop questions that fail everywhere (m01, m03) fail in the model, not in retrieval. With the wiki the answer to m01 contains "7/7", yet it still starts with "the knowledge base has no data". A 4B model struggles to chain two facts even when both are in front of it.
+- The cost is about half a second per question, because the context is longer, plus some citation trouble. The model sometimes merges a wiki page id with a chunk id it cites (`wiki-powerbi-mcp#7`). The pipeline now rewrites those to the real chunk id (71% to 83%). The rest are ids the model made up, and the citation check removes them as it should.
+- GraphRAG alone pushed the right passage out of ordinary questions (92% to 85%) and added unsupported claims. The wiki uses the same graph, but its pages are added on top of the chunks, not ranked against them, so it does not have that problem.
+- Both stay off by default. They can be turned on with `--wiki` / `--graph` in `ask` and `eval:e2e`, or with `wiki` / `graph` in the pipeline settings. Of the two, the wiki is the one worth turning on. The next thing to try is a larger answering model, which should be able to use the evidence the wiki now delivers.
+
+How these numbers were graded: the judge (`qwen3.5:9b`) used to see only the first 6,000 characters of the cited passages. The overview page alone is longer than that, so correct facts taken from it were marked "unsupported". The limit is now 16,000 characters. Every run above was re-graded with the new limit by `scripts/rejudge.ts`, without re-running the questions. The judge is still noisy. It marked g06 wrong in three runs even though all six answers are correct, and it treats correct facts cited to the wrong chunk as unsupported. One question is about 8 points on the new set and 4 points on the normal set.
 
 ### End to end (test set)
 
@@ -308,11 +318,12 @@ npm run mcp                                                  # MCP server on std
 npm run eval:retrieval -- --split test --rerank
 npx tsx scripts/eval-rerank.ts --split test                 # reranker models x candidate counts
 npx tsx scripts/eval-rerankers.ts --split test --rerankers none,bge,qwen3,laya:doc   # rerank backends (llama-server must be running)
-npm run eval:e2e -- --split test [--no-decision] [--rerank] [--graph] [--mode hybrid]
-npm run eval:e2e -- --golden eval/golden-graph.json --split all --rerank --graph   # global / multi-hop questions
-npm run wiki                                                 # one summary page per document (needs the Claude CLI or WIKI_LLM=ollama)
+npm run eval:e2e -- --split test [--no-decision] [--rerank] [--graph] [--wiki] [--mode hybrid]
+npm run eval:e2e -- --golden eval/golden-graph.json --split all --rerank --wiki   # global / multi-hop questions
 npm run graph                                                # knowledge graph -> data/graph.json (Claude CLI or GRAPH_LLM=ollama)
-npm test                                                     # 35 tests
+npm run wiki                                                 # document, entity and overview pages (run graph first)
+npx tsx scripts/rejudge.ts results/e2e-*.json                # re-grade saved runs with the current judge
+npm test                                                     # 38 tests
 ```
 
 To run everything in Docker (Ollama stays on the host):
@@ -346,7 +357,8 @@ Set these in `.env` (or the environment). Other variables such as `ES_INDEX`, `P
 | `VISION_MODEL` / `VISION_PAGES` | `qwen3.5:4b` / `auto` | Ollama vision model that describes page images; which pages: `auto` (pages with images or almost no text), `all` or `off` |
 | `DOCS_DIR` | `data/docs` | originals, converted PDFs and page screenshots |
 | `WIKI_LLM` / `GRAPH_LLM` | `claude` / `claude` | model used by `npm run wiki` / `npm run graph` for public documents: the local Claude Code CLI or `ollama`. `corpus-local/` always uses Ollama |
-| `GRAPH_PATH` | `data/graph.json` | knowledge graph read by `graph_search`; if the file is missing, the tool returns nothing |
+| `GRAPH_PATH` | `data/graph.json` | knowledge graph used by `graph_search`, `wiki_lookup` and `npm run wiki`; if the file is missing, those tools return nothing |
+| `WIKI_ENTITY_MAX` | `80` | how many cross-document entities get a wiki page (most widely shared first) |
 | `MCP_URL` / `MCP_TOKEN` | unset | use Streamable HTTP instead of a stdio child process |
 
 ## Project layout
@@ -354,7 +366,7 @@ Set these in `.env` (or the environment). Other variables such as `ES_INDEX`, `P
 ```
 src/
   ingest/        chunker (heading-aware, junk filter, contextual prefix), PDF pages, image descriptions, upsert
-  retrieval/     four modes, RRF, optional rerank (cross-encoder / llama.cpp / System One / LLM), knowledge-graph lookup
+  retrieval/     four modes, RRF, optional rerank (cross-encoder / llama.cpp / System One / LLM), knowledge-graph and wiki lookup
   mcp/           MCP retrieval server (stdio / Streamable HTTP)
   agent/         decision layer, grader, CRAG pipeline, Pi generation, citation check
   db/            SQLite schema

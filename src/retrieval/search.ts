@@ -17,7 +17,7 @@ export interface Hit {
   position: number;
   score: number;
   /** 這筆是哪一路找到的（hybrid / cascade 才有意義）。 */
-  via: "keyword" | "vector" | "both" | "graph";
+  via: "keyword" | "vector" | "both" | "graph" | "wiki";
   /** vector 才有：query 跟片段的 cosine 相似度，決策層用來判斷是不是範圍外。 */
   similarity?: number;
   file_type?: string;
@@ -43,6 +43,9 @@ export function aclFilter(groups: string[]): estypes.QueryDslQueryContainer {
   const g = [...new Set(["public", ...groups.filter((x) => typeof x === "string" && x)])];
   return { terms: { acl: g } };
 }
+
+/** wiki 頁（scripts/build-wiki.ts）不參加一般搜尋，只由 wiki_lookup 依問題裡的實體挑出來，不跟原文片段搶名次。 */
+const NOT_WIKI: estypes.QueryDslQueryContainer = { bool: { must_not: [{ term: { kind: "wiki" } }] } };
 
 function toHits(res: estypes.SearchResponse<ChunkDoc>, via: Hit["via"]): Hit[] {
   return res.hits.hits.map((h) => ({
@@ -73,7 +76,7 @@ async function keyword(es: Client, query: string, k: number, groups: string[], s
             },
           },
         ],
-        filter: [aclFilter(groups)],
+        filter: [aclFilter(groups), NOT_WIKI],
       },
     },
   });
@@ -90,7 +93,7 @@ async function vector(es: Client, query: string, k: number, groups: string[]): P
       query_vector: await embedOne(query),
       k,
       num_candidates: Math.max(100, k * 10),
-      filter: [aclFilter(groups)],
+      filter: [aclFilter(groups), NOT_WIKI],
     },
   });
   return toHits(res, "vector");

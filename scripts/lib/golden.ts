@@ -105,9 +105,10 @@ export async function evidenceSets(es: Client, questions: Question[]): Promise<M
           const hit = e.image ? c.kind === "image" && c.page === e.page : e.text !== undefined && normalize(c.content).includes(e.text);
           if (hit) ids.add(c.chunk_id);
         }
-        // wiki 頁（scripts/build-wiki.ts）引用了這句證據所在的片段，也算覆蓋到
+        // wiki 頁（文件頁、實體頁、總覽頁）引用了這句證據所在的片段，也算覆蓋到
+        const direct = [...ids];
         for (const c of chunks) {
-          if (c.kind === "wiki" && c.doc_id === `wiki-${e.doc}` && [...ids].some((id) => c.content.includes(`[${id}]`))) ids.add(c.chunk_id);
+          if (c.kind === "wiki" && direct.some((id) => c.content.includes(`[${id}]`))) ids.add(c.chunk_id);
         }
         return ids;
       }),

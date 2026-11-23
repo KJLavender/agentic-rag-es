@@ -13,7 +13,6 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { config } from "../src/config.js";
 import { esClient } from "../src/es/index.js";
-import { llmJson } from "../src/agent/llm.js";
 import { runPipeline, type PipelineResult, type Settings } from "../src/agent/pipeline.js";
 import { RetrievalClient } from "../src/agent/retrieval-client.js";
 import { saysNoData as noDataText } from "../src/agent/verify.js";
@@ -21,6 +20,7 @@ import { SYSTEM_PROMPT } from "../src/agent/generate.js";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { evidenceSets, goldenPath, loadGolden, relevantIds, splitArg, type Question, type Trap } from "./lib/golden.js";
+import { judgeAnswer, type Judgement } from "./lib/judge.js";
 
 const args = process.argv.slice(2);
 const opt = (name: string) => {
@@ -33,10 +33,11 @@ const settings: Partial<Settings> = {
   rerank: args.includes("--rerank"),
   mode: (opt("mode") ?? "auto") as Settings["mode"],
   graph: args.includes("--graph"),
+  wiki: args.includes("--wiki"),
 };
 const judgeModel = opt("judge") ?? "qwen3.5:9b";
 const limit = Number(opt("limit") ?? Infinity);
-const label = `${settings.decision ? "決策層" : "無決策層"}｜${settings.mode}${settings.rerank ? "+rerank" : ""}${settings.graph ? "+graph" : ""}｜index ${config.esIndex}`;
+const label = `${settings.decision ? "決策層" : "無決策層"}｜${settings.mode}${settings.rerank ? "+rerank" : ""}${settings.graph ? "+graph" : ""}${settings.wiki ? "+wiki" : ""}｜index ${config.esIndex}`;
 
 const golden = loadGolden(split);
 const questions = golden.questions.slice(0, limit);
@@ -96,29 +97,10 @@ for (const t of traps) {
 }
 
 // ── 3. LLM 評審（大一號的模型）──
-interface Judgement { covered: boolean[]; correct: boolean; unsupported: boolean; note: string }
-const JUDGE_SYSTEM = `你是嚴格的評審，檢查知識庫問答系統的回答。只根據提供的「參考片段」判斷，不要用你自己的知識。
-- covered：依序判斷每個「必要重點」是否在回答中被正確提到（意思對就算，不用逐字）。
-- correct：回答的主要結論正確、沒有跟參考片段矛盾 → true。
-- unsupported：回答裡有參考片段沒有支持的具體事實（數字、名稱、做法）→ true。
-- note：一句話說明扣分原因；沒問題就留空字串。`;
-const JUDGE_SCHEMA = {
-  type: "object",
-  properties: {
-    covered: { type: "array", items: { type: "boolean" } },
-    correct: { type: "boolean" },
-    unsupported: { type: "boolean" },
-    note: { type: "string" },
-  },
-  required: ["covered", "correct", "unsupported", "note"],
-};
 const judged: (QRun & { j: Judgement })[] = [];
 for (const run of runs) {
   const { q, r } = run;
-  const refs = r.sources.map((s) => `[${s.id}] ${s.content}`).join("\n\n").slice(0, 6000) || "（沒有）";
-  const user = `問題：${q.question}\n\n必要重點：\n${q.points.map((p, i) => `${i + 1}. ${p}`).join("\n")}\n\n參考片段：\n${refs}\n\n回答：\n${r.answer}`;
-  const j = await llmJson<Judgement>(JUDGE_SYSTEM, user, JUDGE_SCHEMA, { model: judgeModel, numCtx: 8192, numPredict: 300 });
-  j.covered = q.points.map((_, i) => Boolean(j.covered?.[i]));
+  const j = await judgeAnswer(q, r.answer, r.sources, judgeModel);
   judged.push({ ...run, j });
   process.stderr.write(`judge ${q.id} ${j.covered.filter(Boolean).length}/${q.points.length} ${j.correct ? "對" : "錯"}${j.unsupported ? " 有無據內容" : ""}\n`);
 }
@@ -171,14 +153,14 @@ for (const x of judged.filter((x) => !x.j.correct || x.j.unsupported || !x.conte
 for (const t of trapRuns.filter((t) => !t.pass)) console.log(`  ${t.t.id}（${t.t.kind}）${t.why}`);
 
 mkdirSync("results", { recursive: true });
-const tag = `${goldenPath().replace(/^.*[\\/]/, "").replace(/\.json$/, "")}-${split}-${settings.decision ? "dec" : "nodec"}-${settings.mode}${settings.rerank ? "-rerank" : ""}${settings.graph ? "-graph" : ""}-${config.esIndex}`;
+const tag = `${goldenPath().replace(/^.*[\\/]/, "").replace(/\.json$/, "")}-${split}-${settings.decision ? "dec" : "nodec"}-${settings.mode}${settings.rerank ? "-rerank" : ""}${settings.graph ? "-graph" : ""}${settings.wiki ? "-wiki" : ""}-${config.esIndex}`;
 const file = `results/e2e-${tag}-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, "")}.json`;
 writeFileSync(
   file,
   JSON.stringify(
     {
       report,
-      questions: judged.map((x) => ({ id: x.q.id, question: x.q.question, answer: x.r.answer, contextHit: x.contextHit, evCovered: x.evCovered, judge: x.j, trace: x.r.trace })),
+      questions: judged.map((x) => ({ id: x.q.id, question: x.q.question, answer: x.r.answer, sources: x.r.sources.map((s) => s.id), contextHit: x.contextHit, evCovered: x.evCovered, judge: x.j, trace: x.r.trace })),
       traps: trapRuns.map((t) => ({ id: t.t.id, kind: t.t.kind, question: t.t.question, answer: t.r.answer, pass: t.pass, why: t.why })),
     },
     null,

@@ -89,6 +89,11 @@ export class RetrievalClient {
     return this.call("graph_search", { query, k }, groups);
   }
 
+  /** LLM Wiki：依問題挑出的 wiki 頁（沒編過時是空的）。 */
+  wikiLookup(query: string, groups: string[]) {
+    return this.call("wiki_lookup", { query }, groups);
+  }
+
   async listTools() {
     await this.connect();
     return (await this.client.listTools()).tools;

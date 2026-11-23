@@ -4,7 +4,7 @@ import { decide, type AnswerType, type DecisionResult, type Turn } from "./decis
 import { generate } from "./generate.js";
 import { grade, type Grade } from "./grade.js";
 import type { Passage, RetrievalClient } from "./retrieval-client.js";
-import { NO_DATA, verifyCitations, type Verification } from "./verify.js";
+import { citedIds, NO_DATA, verifyCitations, type Verification } from "./verify.js";
 
 export interface Settings {
   /** auto = 用決策層建議的模式。 */
@@ -14,9 +14,11 @@ export interface Settings {
   decision: boolean;
   /** GraphRAG：第一輪檢索時，另外從知識圖譜找相連的片段一起融合（要先 npm run graph）。 */
   graph: boolean;
+  /** LLM Wiki：依問題提到的實體，把整理好的 wiki 頁直接放進 context（要先 npm run wiki）。 */
+  wiki: boolean;
 }
 
-export const DEFAULT_SETTINGS: Settings = { mode: "auto", rerank: false, decision: true, graph: false };
+export const DEFAULT_SETTINGS: Settings = { mode: "auto", rerank: false, decision: true, graph: false, wiki: false };
 
 export interface RetrievalRound {
   round: number;
@@ -110,6 +112,8 @@ export async function runPipeline(
   t = Date.now();
   let pool: Passage[] = [];
   let context: Passage[] = [];
+  // wiki 頁不參加排名和評審篩選：它是依問題裡的實體挑的，直接放在 context 最前面
+  const wikiPages = settings.wiki ? await retrieval.wikiLookup(standalone, input.groups) : [];
   // rerank 在 MCP server 裡做（撈 20 筆候選再重排）。開 rerank 時只查主查詢：
   // 候選夠多、召回率已經夠（驗收組 Hit@5 100%），每個變體都 rerank 只會讓 CPU 時間翻倍
   let queries = settings.rerank ? [standalone] : [standalone, ...variants];
@@ -131,7 +135,7 @@ export async function runPipeline(
     };
 
     emit({ type: "status", text: "檢查資料夠不夠回答" });
-    const g = await grade(standalone, candidates);
+    const g = await grade(standalone, [...wikiPages, ...candidates]);
     r.grade = { sufficient: g.sufficient, relevant_ids: g.relevant_ids, missing: g.missing };
     trace.rounds.push(r);
     emit({ type: "retrieval", data: r });
@@ -151,7 +155,7 @@ export async function runPipeline(
   lap("retrieval", t);
 
   // 一筆都查不到：fail-closed，不讓模型自由發揮
-  if (!context.length) return say(`${NO_DATA}。知識庫裡找不到跟這個問題有關的內容。`);
+  if (!context.length && !wikiPages.length) return say(`${NO_DATA}。知識庫裡找不到跟這個問題有關的內容。`);
 
   // SOP／流程題：步驟常被切在不同片段、甚至不同頁。把最相關兩個片段的前後片段補進來，
   // 依文件與原文順序排好，生成時才不會漏步驟或排錯順序。
@@ -165,6 +169,7 @@ export async function runPipeline(
       .sort((a, b) => docOrder.indexOf(a.id.split("#")[0]) - docOrder.indexOf(b.id.split("#")[0]) || pos(a) - pos(b))
       .slice(0, 8);
   }
+  context = [...wikiPages, ...context];
   trace.context = context.map((p) => p.id);
   emit({ type: "sources", data: context });
 
@@ -195,6 +200,19 @@ export async function runPipeline(
   }
 
   // ⑤ 引用查核
+  // 回答直接引用 wiki 頁裡標的原文片段 id：模型確實看過這些 id，去撈原文片段來當證據（ES 依權限過濾）
+  const shown = [...context, ...gen.toolPassages];
+  // 模型常把 wiki 頁 id 和頁內的原文 id 混在一起（wiki-powerbi-mcp#7）：前綴拿掉後是 wiki 頁引用過的 id，就改回原文 id
+  for (const id of citedIds(gen.answer)) {
+    const rest = id.replace(/^wiki-/, "");
+    if (rest === id || shown.some((p) => p.id === id) || !wikiPages.some((w) => w.content.includes(`[${rest}]`))) continue;
+    gen.answer = gen.answer.replace(new RegExp(id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi"), rest);
+  }
+  const fromWiki = citedIds(gen.answer)
+    .filter((id) => !shown.some((p) => p.id === id) && wikiPages.some((w) => w.content.includes(`[${id}]`)))
+    .slice(0, 8);
+  const wikiSources = (await Promise.all(fromWiki.map((id) => retrieval.getDocument(id, input.groups)))).flat().filter((p) => fromWiki.includes(p.id));
+  gen.toolPassages.push(...wikiSources);
   const known = new Set([...context, ...gen.toolPassages].map((p) => p.id));
   const v = verifyCitations(gen.answer, known);
   trace.verify = v;

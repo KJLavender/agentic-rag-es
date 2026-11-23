@@ -21,6 +21,9 @@ export interface Verification {
 // 片段 id 都是小寫，但模型會寫成「PowerBI-mcp#1」；整個 token 抓下來再轉小寫比對，不要只截到後半段
 const CITE = /(?<![\w-])[A-Za-z0-9][A-Za-z0-9-]*#\d+/g;
 
+/** 回答裡引用的片段 id（小寫、不重複）。 */
+export const citedIds = (text: string) => [...new Set((text.match(CITE) ?? []).map((t) => t.toLowerCase()))];
+
 /**
  * 輸出查核（PowerBI MCP「數字必須出現在工具結果」的 RAG 版）：
  * 回答裡引用的每個片段 id，都必須是這次真的檢索到的；沒有就移除並標 ⚠。

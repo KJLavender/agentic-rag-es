@@ -25,7 +25,8 @@ export interface Graph {
 export const normEntity = (s: string) => s.normalize("NFKC").toLowerCase().replace(/[\s`*_"'“”「」()（）]/g, "");
 
 let cache: { mtime: number; graph: Graph; keys: [string, string][] } | null = null;
-function load(): typeof cache {
+/** 讀 data/graph.json（檔案改了才重讀）；keys 是「名稱或別名 → 實體 key」，長的在前。 */
+export function loadGraph(): typeof cache {
   const path = config.graphPath;
   if (!existsSync(path)) return null;
   const mtime = statSync(path).mtimeMs;
@@ -76,7 +77,7 @@ export function rankChunks(graph: Graph, seeds: string[]): Map<string, number> {
 
 /** 回傳圖譜推薦的片段（已依權限過濾），以及比對到的實體（trace 用）。 */
 export async function graphSearch(es: Client, query: string, k: number, groups: string[]): Promise<{ hits: Hit[]; seeds: string[] }> {
-  const g = load();
+  const g = loadGraph();
   if (!g) return { hits: [], seeds: [] };
   const seeds = seedsOf(query, g.keys);
   if (!seeds.length) return { hits: [], seeds: [] };
